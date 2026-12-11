@@ -1,0 +1,15 @@
+# Turns on the Neuron Observer in the "neuron" release that architectures/amazon-eks installs, with
+# `helm upgrade --reuse-values` so the device plugin settings stay as they are.
+#
+# The chart's PodMonitor and Grafana ConfigMaps need the Prometheus Operator CRDs and a Grafana sidecar.
+# The in-cluster Prometheus used here has neither, so both are off: Prometheus reads the daemon through
+# observer-service.yaml, and the chart's dashboards are provisioned as files by its installer.
+observer:
+  enabled: true
+  namespace:
+    create: true
+  monitoring:
+    podMonitor:
+      enabled: false
+    grafanaDashboards:
+      enabled: false

@@ -1,0 +1,465 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Modelled on awslabs/awsome-distributed-ai architectures/amazon-eks/assets/eks-add-gpu-nodegroup.yaml
+# (commit 0da8f9a): the same launch template, managed node group and CodeBuild bootstrap that answers
+# CloudFormation only once every node advertises its accelerators. What differs is Neuron specific: the
+# Neuron AMI type, the Neuron Helm chart's device plugin, aws.amazon.com/neuron as the resource that is
+# waited for, and one CapacityType parameter that selects a Capacity Block, Spot or On-Demand.
+#
+# One stack is one node group of one capacity type. A managed node group's capacity type cannot be changed,
+# and a Capacity Block (fixed end time) and Spot (interruptions) have different lifetimes, so a cluster that
+# uses both carries two stacks of this template.
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AWS Trainium managed node group for an existing Amazon EKS cluster, on a Capacity Block, Spot or
+  On-Demand capacity, with the Neuron device plugin installed and verified on every node.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Existing cluster
+        Parameters:
+          - ClusterName
+          - KubernetesVersion
+          - PrivateSubnetId
+          - NodeRoleArn
+      - Label:
+          default: Neuron capacity
+        Parameters:
+          - NodeGroupName
+          - InstanceType
+          - CapacityType
+          - CapacityReservationId
+          - NodeCount
+          - RootVolumeSize
+      - Label:
+          default: Versions
+        Parameters:
+          - NeuronHelmChartVersion
+          - KubectlVersion
+          - HelmVersion
+
+Parameters:
+  ClusterName:
+    Type: String
+    Description: Name of the existing EKS cluster the node group joins.
+  KubernetesVersion:
+    Type: String
+    Default: "1.36"
+    AllowedPattern: ^1\.[0-9]{2}$
+    Description: The cluster's version. A change re-runs the bootstrap.
+  PrivateSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: >-
+      Private subnet for the nodes. It must be in the Availability Zone that offers the instance type,
+      and for a Capacity Block in the zone of the reservation.
+  NodeRoleArn:
+    Type: String
+    Description: Node IAM role, the NodeRoleArn output of the cluster stack.
+  NodeGroupName:
+    Type: String
+    Default: neuron
+    AllowedPattern: ^[a-zA-Z][a-zA-Z0-9-_]{0,62}$
+    Description: Name of the managed node group. Two stacks on one cluster need two names.
+  InstanceType:
+    Type: String
+    Default: trn2.3xlarge
+    AllowedValues: [trn2.3xlarge]
+    Description: >-
+      Trainium instance type. Only the types in this list have been run with this template; a type is added
+      with its row in NeuronDevices once it has.
+  CapacityType:
+    Type: String
+    Default: CAPACITY_BLOCK
+    AllowedValues: [CAPACITY_BLOCK, SPOT, ON_DEMAND]
+    Description: >-
+      CAPACITY_BLOCK launches into the Capacity Block named by CapacityReservationId; create the stack after
+      the block starts, or with NodeCount 0. SPOT and ON_DEMAND ignore CapacityReservationId.
+  CapacityReservationId:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^cr-[0-9a-f]{17}$
+    Description: Capacity Block reservation id (cr-...). Required when CapacityType is CAPACITY_BLOCK.
+  NodeCount:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 64
+    Description: Number of nodes. 0 creates the node group and the device plugin without nodes.
+  RootVolumeSize:
+    Type: Number
+    Default: 200
+    MinValue: 100
+    Description: >-
+      Root volume in GiB. Neuron container images are 8 to 13 GB, and a node that pulls two of them on the
+      default 20 GiB volume evicts its own pods.
+  NeuronHelmChartVersion:
+    Type: String
+    Default: 1.12.0
+    Description: Version of oci://public.ecr.aws/neuron/neuron-helm-chart that provides the device plugin.
+  KubectlVersion:
+    Type: String
+    Default: 1.36.0
+    Description: kubectl used by the bootstrap. Keep it within one minor of KubernetesVersion.
+  HelmVersion:
+    Type: String
+    Default: 3.19.0
+    Description: Helm used by the bootstrap. 3.8 or later, for OCI charts.
+
+Rules:
+  CapacityBlockNeedsReservation:
+    RuleCondition: !Equals [!Ref CapacityType, CAPACITY_BLOCK]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CapacityReservationId, ""]]
+        AssertDescription: CapacityType CAPACITY_BLOCK needs the Capacity Block's id in CapacityReservationId.
+
+Mappings:
+  # Neuron devices per instance, which is the aws.amazon.com/neuron count the bootstrap waits for.
+  NeuronDevices:
+    trn2.3xlarge: {Devices: "1"}
+
+Conditions:
+  IsCapacityBlock: !Equals [!Ref CapacityType, CAPACITY_BLOCK]
+  NodeCountZero: !Equals [!Ref NodeCount, 0]
+
+Resources:
+  NeuronLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "${AWS::StackName}-neuron"
+      LaunchTemplateData:
+        InstanceType: !Ref InstanceType
+        InstanceMarketOptions: !If
+          - IsCapacityBlock
+          - MarketType: capacity-block
+          - !Ref AWS::NoValue
+        CapacityReservationSpecification: !If
+          - IsCapacityBlock
+          - CapacityReservationTarget:
+              CapacityReservationId: !Ref CapacityReservationId
+          - !Ref AWS::NoValue
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: !Ref RootVolumeSize
+              VolumeType: gp3
+              DeleteOnTermination: true
+              Encrypted: true
+        MetadataOptions:
+          HttpPutResponseHopLimit: 2
+          HttpTokens: required
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub "${AWS::StackName}-neuron"
+
+  NeuronNodeGroup:
+    Type: AWS::EKS::Nodegroup
+    Properties:
+      ClusterName: !Ref ClusterName
+      NodegroupName: !Ref NodeGroupName
+      NodeRole: !Ref NodeRoleArn
+      AmiType: AL2023_x86_64_NEURON
+      CapacityType: !Ref CapacityType
+      Subnets:
+        - !Ref PrivateSubnetId
+      LaunchTemplate:
+        Id: !Ref NeuronLaunchTemplate
+        Version: !GetAtt NeuronLaunchTemplate.LatestVersionNumber
+      # A managed node group rejects MaxSize 0, so NodeCount 0 asks for 0 desired out of a maximum of 1.
+      ScalingConfig:
+        MinSize: !Ref NodeCount
+        DesiredSize: !Ref NodeCount
+        MaxSize: !If [NodeCountZero, 1, !Ref NodeCount]
+      Labels:
+        role: neuron
+        neuron-capacity-type: !Ref CapacityType
+      # The Neuron device plugin tolerates this taint, and the examples in this repository do too.
+      Taints:
+        - Key: aws.amazon.com/neuron
+          Value: "true"
+          Effect: NO_SCHEDULE
+
+  BootstrapLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/codebuild/${AWS::StackName}-bootstrap"
+      RetentionInDays: 30
+
+  BootstrapBuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: bootstrap
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - eks:DescribeCluster
+                  - eks:DescribeNodegroup
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${AWS::StackName}-bootstrap:*"
+
+  # Cluster-admin on the target cluster. Anyone who can start this build can therefore act as cluster-admin.
+  BootstrapAccessEntry:
+    Type: AWS::EKS::AccessEntry
+    Properties:
+      ClusterName: !Ref ClusterName
+      PrincipalArn: !GetAtt BootstrapBuildRole.Arn
+      AccessPolicies:
+        - PolicyArn: arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy
+          AccessScope:
+            Type: cluster
+
+  BootstrapProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub "${AWS::StackName}-bootstrap"
+      ServiceRole: !GetAtt BootstrapBuildRole.Arn
+      # Below the custom resource's ServiceTimeout, so post_build still answers.
+      TimeoutInMinutes: 40
+      Artifacts:
+        Type: NO_ARTIFACTS
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref BootstrapLogGroup
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+        EnvironmentVariables:
+          - Name: CLUSTER_NAME
+            Value: !Ref ClusterName
+          - Name: NODE_GROUP_NAME
+            Value: !Ref NodeGroupName
+          - Name: NODE_COUNT
+            Value: !Ref NodeCount
+          - Name: NEURON_PER_NODE
+            Value: !FindInMap [NeuronDevices, !Ref InstanceType, Devices]
+          - Name: KUBECTL_VERSION
+            Value: !Ref KubectlVersion
+          - Name: HELM_VERSION
+            Value: !Ref HelmVersion
+          - Name: NEURON_HELM_CHART_VERSION
+            Value: !Ref NeuronHelmChartVersion
+      Source:
+        Type: NO_SOURCE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            build:
+              commands:
+                - |
+                  set -uo pipefail
+
+                  # Everything runs after the trap is armed, so every failure path still answers CloudFormation.
+                  STAGE="starting"
+                  RESPONDED=/tmp/responded
+                  send() { # $1 = SUCCESS|FAILED, $2 = reason
+                    [ -n "${CFN_RESPONSE_URL:-}" ] || return 0
+                    [ -f "$RESPONDED" ] && return 0
+                    python3 - "$1" "$2" <<'PY' > /tmp/resp.json
+                  import json, os, sys
+                  print(json.dumps({
+                      "Status": sys.argv[1],
+                      "Reason": sys.argv[2][:1000],
+                      "PhysicalResourceId": os.environ["CFN_PHYSICAL_ID"],
+                      "StackId": os.environ["CFN_STACK_ID"],
+                      "RequestId": os.environ["CFN_REQUEST_ID"],
+                      "LogicalResourceId": os.environ["CFN_LOGICAL_ID"],
+                      "Data": {"BuildId": os.environ.get("CODEBUILD_BUILD_ID", "")},
+                  }))
+                  PY
+                    curl -fsS --retry 3 --retry-all-errors -X PUT -H 'Content-Type:' --data-binary @/tmp/resp.json \
+                      "${CFN_RESPONSE_URL}" && touch "$RESPONDED"
+                  }
+                  fail() { send FAILED "$STAGE failed: $1 (see CodeBuild log $CODEBUILD_BUILD_ID)"; exit 1; }
+                  trap 'fail "unexpected error"' ERR
+
+                  STAGE="tool install"
+                  curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/v$KUBECTL_VERSION/bin/linux/amd64/kubectl" || fail "kubectl download"
+                  chmod +x /usr/local/bin/kubectl
+                  curl -fsSL "https://get.helm.sh/helm-v$HELM_VERSION-linux-amd64.tar.gz" | tar -xz -C /tmp || fail "helm download"
+                  mv /tmp/linux-amd64/helm /usr/local/bin/helm
+                  aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION" || fail "update-kubeconfig"
+
+                  # One release named "neuron" in kube-system serves every Neuron node group, so a second stack
+                  # must not move the version the first one pinned. Install when absent, leave alone when it
+                  # matches, refuse otherwise. --reuse-values keeps components enabled later (for example the
+                  # Neuron Observer from observability/neuron-observer) when the versions match.
+                  STAGE="device plugin install"
+                  have=$(helm list -n kube-system -f '^neuron$' -o json \
+                    | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r[0]["chart"].rsplit("-",1)[1] if r else "")') \
+                    || fail "helm list: is the cluster API endpoint reachable from CodeBuild?"
+                  if [ -z "$have" ]; then
+                    helm upgrade --install neuron oci://public.ecr.aws/neuron/neuron-helm-chart \
+                      --version "$NEURON_HELM_CHART_VERSION" --namespace kube-system \
+                      --set devicePlugin.enabled=true --set npd.enabled=false --set scheduler.enabled=false \
+                      --wait --timeout 5m || fail "helm install neuron"
+                  elif [ "$have" = "$NEURON_HELM_CHART_VERSION" ]; then
+                    echo "neuron chart $have is already installed; leaving it alone"
+                  else
+                    fail "the cluster runs neuron chart $have and this stack pins $NEURON_HELM_CHART_VERSION; move the release with Helm first"
+                  fi
+
+                  STAGE="node capability check"
+                  if [ "$NODE_COUNT" -eq 0 ]; then
+                    send SUCCESS "device plugin installed; NodeCount is 0 so no node was checked"
+                    exit 0
+                  fi
+                  # Exact counts: a node without its Neuron devices is a failure, and 0 against 0 must not pass.
+                  for attempt in $(seq 1 60); do
+                    ready=$(kubectl get nodes -l "eks.amazonaws.com/nodegroup=$NODE_GROUP_NAME" -o json | python3 -c '
+                  import json, os, sys
+                  want = os.environ["NEURON_PER_NODE"]
+                  nodes = json.load(sys.stdin)["items"]
+                  ok = 0
+                  for n in nodes:
+                      ready = any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"].get("conditions", []))
+                      if ready and n["status"].get("allocatable", {}).get("aws.amazon.com/neuron") == want:
+                          ok += 1
+                  print(f"{ok} {len(nodes)}")
+                  ')
+                    total=${ready#* }
+                    ready=${ready%% *}
+                    echo "[$attempt/60] node group $NODE_GROUP_NAME: $ready of $total node(s) Ready and advertising $NEURON_PER_NODE aws.amazon.com/neuron; want $NODE_COUNT"
+                    [ "$ready" -eq "$NODE_COUNT" ] && [ "$total" -eq "$NODE_COUNT" ] && break
+                    sleep 20
+                  done
+                  kubectl get nodes -l "eks.amazonaws.com/nodegroup=$NODE_GROUP_NAME" -o custom-columns='NAME:.metadata.name,TYPE:.metadata.labels.node\.kubernetes\.io/instance-type,CAPACITY:.metadata.labels.eks\.amazonaws\.com/capacityType,NEURON:.status.allocatable.aws\.amazon\.com/neuron,CORES:.status.allocatable.aws\.amazon\.com/neuroncore'
+                  [ "$ready" -eq "$NODE_COUNT" ] && [ "$total" -eq "$NODE_COUNT" ] || fail "node group $NODE_GROUP_NAME has $total node(s) of which $ready are Ready and advertise $NEURON_PER_NODE aws.amazon.com/neuron; wanted $NODE_COUNT"
+                  send SUCCESS "$ready node(s) are Ready and advertise $NEURON_PER_NODE aws.amazon.com/neuron"
+            post_build:
+              commands:
+                # Reached on a failed build as well, so a failure the trap did not catch still answers.
+                - |
+                  : "${CFN_PHYSICAL_ID:=${CFN_LOGICAL_ID:-Bootstrap}}"
+                  if [ ! -f /tmp/responded ] && [ -n "${CFN_RESPONSE_URL:-}" ]; then
+                    python3 - "bootstrap ended without a result; see CodeBuild log ${CODEBUILD_BUILD_ID}" <<'PY' > /tmp/resp.json
+                  import json, os, sys
+                  print(json.dumps({
+                      "Status": "FAILED",
+                      "Reason": sys.argv[1][:1000],
+                      "PhysicalResourceId": os.environ["CFN_PHYSICAL_ID"],
+                      "StackId": os.environ["CFN_STACK_ID"],
+                      "RequestId": os.environ["CFN_REQUEST_ID"],
+                      "LogicalResourceId": os.environ["CFN_LOGICAL_ID"],
+                      "Data": {},
+                  }))
+                  PY
+                    curl -fsS --retry 3 --retry-all-errors -X PUT -H 'Content-Type:' --data-binary @/tmp/resp.json "${CFN_RESPONSE_URL}"
+                  fi
+
+  BootstrapTriggerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+      Policies:
+        - PolicyName: start-build
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: codebuild:StartBuild
+                Resource: !GetAtt BootstrapProject.Arn
+
+  # Starts the build and hands over the response URL; the build answers CloudFormation itself, so Lambda's
+  # 15-minute limit does not apply. This answers only on a start failure or a delete.
+  BootstrapTrigger:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Handler: index.handler
+      Timeout: 60
+      Role: !GetAtt BootstrapTriggerRole.Arn
+      Code:
+        ZipFile: |
+          import json, urllib.request, boto3
+
+          def respond(event, status, reason):
+              body = json.dumps({
+                  "Status": status,
+                  "Reason": reason[:1000],
+                  "PhysicalResourceId": event.get("PhysicalResourceId") or event["LogicalResourceId"],
+                  "StackId": event["StackId"],
+                  "RequestId": event["RequestId"],
+                  "LogicalResourceId": event["LogicalResourceId"],
+                  "Data": {},
+              }).encode()
+              req = urllib.request.Request(event["ResponseURL"], data=body, method="PUT", headers={"Content-Type": ""})
+              urllib.request.urlopen(req)
+
+          def handler(event, context):
+              physical = event.get("PhysicalResourceId") or event["LogicalResourceId"]
+              if event["RequestType"] == "Delete":
+                  respond(event, "SUCCESS", "nothing to delete; the cluster carries the release")
+                  return
+              try:
+                  boto3.client("codebuild").start_build(
+                      projectName=event["ResourceProperties"]["ProjectName"],
+                      environmentVariablesOverride=[
+                          {"name": "CFN_RESPONSE_URL", "value": event["ResponseURL"]},
+                          {"name": "CFN_STACK_ID", "value": event["StackId"]},
+                          {"name": "CFN_REQUEST_ID", "value": event["RequestId"]},
+                          {"name": "CFN_LOGICAL_ID", "value": event["LogicalResourceId"]},
+                          {"name": "CFN_PHYSICAL_ID", "value": physical},
+                      ])
+              except Exception as exc:
+                  respond(event, "FAILED", f"could not start the bootstrap build: {exc}")
+
+  Bootstrap:
+    Type: Custom::EksNeuronBootstrap
+    DependsOn:
+      - NeuronNodeGroup
+      - BootstrapAccessEntry
+    Properties:
+      ServiceToken: !GetAtt BootstrapTrigger.Arn
+      # Bounds how long CloudFormation waits for the build, so a build that dies without answering does not
+      # hold the stack (and bill the capacity) for the default hour.
+      ServiceTimeout: 2700
+      ProjectName: !Ref BootstrapProject
+      LaunchTemplateVersion: !GetAtt NeuronLaunchTemplate.LatestVersionNumber
+      KubernetesVersion: !Ref KubernetesVersion
+      NeuronHelmChartVersion: !Ref NeuronHelmChartVersion
+      NodeGroupName: !Ref NodeGroupName
+      NodeCount: !Ref NodeCount
+      CapacityType: !Ref CapacityType
+
+Outputs:
+  NodeGroupName:
+    Description: Name of the Neuron managed node group.
+    Value: !Ref NodeGroupName
+  CapacityType:
+    Description: Capacity type of the node group.
+    Value: !Ref CapacityType
+  BootstrapLogGroup:
+    Description: CloudWatch log group holding the device plugin install and verification output.
+    Value: !Ref BootstrapLogGroup
+  BootstrapBuildId:
+    Description: Id of the build that installed and verified the device plugin.
+    Value: !GetAtt Bootstrap.BuildId
