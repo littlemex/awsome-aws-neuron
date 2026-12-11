@@ -1,0 +1,85 @@
+# miles GRPO smoke run on one trn2.3xlarge. One Pod holds the whole Trainium2 device: the sglang-neuron engine
+# serves the policy on logical cores 2-3 and the torchtitan trainer runs on cores 0-1, with weight sync between
+# them. Set the image to the one built with build-image.md. The launcher comes from the ConfigMap grpo-miles-launch.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: grpo-miles
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 5400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: grpo-miles
+    spec:
+      restartPolicy: Never
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: grpo
+          image: MILES_NEURON_IMAGE
+          workingDir: /root/miles
+          # The Neuron runtime pins host memory and Kubernetes has no ulimit field, so the container raises
+          # its memlock limit itself, which needs privileged.
+          securityContext:
+            privileged: true
+          env:
+            - name: PYTHONPATH
+              value: /root/miles
+            - name: RUN_ID
+              value: grpo-miles-smoke
+            - name: ENGINE_TP_SIZE
+              value: "2"
+            - name: NUM_TRAINER_CORES
+              value: "2"
+            - name: ENGINE_FIRST_CORE
+              value: "2"
+            - name: NUM_ROLLOUT
+              value: "2"
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              ulimit -l unlimited
+              L=/work/logs; mkdir -p $L
+              COMMON="--model-dir /work/models --data-dir /work/datasets --weight-sync-dir /work/weight_sync \
+                --engine-compile-cache-dir /work/cache/sglang-neuron --engine-first-core $ENGINE_FIRST_CORE --run-id $RUN_ID"
+              python3 /opt/launch/run_qwen3_0p6b_trn2.py prepare --model-dir /work/models --data-dir /work/datasets
+              python3 /opt/launch/run_qwen3_0p6b_trn2.py sglang $COMMON > $L/engine.log 2>&1 &
+              ENGINE=$!
+              until curl -sf localhost:30000/health >/dev/null; do
+                kill -0 $ENGINE 2>/dev/null || { echo "[ERROR] engine exited"; tail -50 $L/engine.log; exit 1; }
+                sleep 20
+              done
+              echo "[OK] engine healthy at $(date -Is)"
+              TORCH_NEURONX_NEFF_CACHE_DIR=/work/cache/trainer/neff \
+                python3 /opt/launch/run_qwen3_0p6b_trn2.py train $COMMON --recipe smoke
+              echo "[DONE] miles GRPO finished $NUM_ROLLOUT rollouts"
+          resources:
+            limits:
+              aws.amazon.com/neuron: 1
+            requests:
+              aws.amazon.com/neuron: 1
+              cpu: "10"
+              memory: 110Gi
+          volumeMounts:
+            - name: launch
+              mountPath: /opt/launch
+            - name: work
+              mountPath: /work
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: launch
+          configMap:
+            name: grpo-miles-launch
+        - name: work
+          emptyDir:
+            sizeLimit: 100Gi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Gi

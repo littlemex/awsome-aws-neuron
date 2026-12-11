@@ -1,0 +1,91 @@
+"""TRL GRPOTrainer on the native `neuron` device with transformers generation (no vLLM).
+
+  python grpo_trl.py --model /work/model --data /work/gsm8k/train.parquet --steps 2
+
+With --push-url (or RL_PUSHGATEWAY_URL), every logged step is pushed to a Pushgateway as rl_* gauges.
+"""
+
+import argparse
+import os
+import re
+import urllib.request
+
+import pandas as pd
+import torch
+from datasets import Dataset
+from transformers import TrainerCallback
+from trl import GRPOConfig, GRPOTrainer
+
+# TRL log keys shown on the RL dashboard, under the names the other examples use.
+PUSHED = {"reward": "reward_mean", "loss": "loss", "grad_norm": "grad_norm", "kl": "kl",
+          "completions/mean_length": "completion_length"}
+
+
+class PushMetrics(TrainerCallback):
+    """Replaces the Pushgateway group job=rl,run=<run> with the step's metrics at every log."""
+
+    def __init__(self, url: str, run: str):
+        self.url, self.run = url, run
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        values = {"step": state.global_step, **{name: logs[key] for key, name in PUSHED.items() if key in (logs or {})}}
+        body = "".join(f"# TYPE rl_{k} gauge\nrl_{k}{{step=\"{state.global_step}\"}} {v}\n" for k, v in values.items())
+        req = urllib.request.Request(f"{self.url}/metrics/job/rl/run/{self.run}", data=body.encode(), method="PUT")
+        urllib.request.urlopen(req, timeout=10)
+
+
+def boxed_reward(completions, label, **_):
+    out = []
+    for c, l in zip(completions, label):
+        text = c[0]["content"] if isinstance(c, list) else c
+        found = re.findall(r"\\boxed\{([^}]*)\}", text)
+        out.append(1.0 if found and found[-1].replace(",", "").strip() == l.replace(",", "").strip() else 0.0)
+    return out
+
+
+def digits_reward(completions, **_):
+    """Smoke-test reward: share of digit characters, which differs between samples after a few tokens."""
+    texts = [c[0]["content"] if isinstance(c, list) else c for c in completions]
+    return [sum(ch.isdigit() for ch in t) / max(len(t), 1) for t in texts]
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--model", required=True)
+    p.add_argument("--data", required=True)
+    p.add_argument("--steps", type=int, default=1)
+    p.add_argument("--out", default="/tmp/trl-out")
+    p.add_argument("--reward", choices=["gsm8k", "digits"], default="gsm8k")
+    p.add_argument("--group", type=int, default=2, help="generations per prompt")
+    p.add_argument("--no-foreach", action="store_true",
+                   help="run AdamW and gradient clipping without torch's _foreach kernels")
+    p.add_argument("--push-url", default=os.environ.get("RL_PUSHGATEWAY_URL", ""))
+    p.add_argument("--run", default=os.environ.get("RL_RUN", "grpo-trl"))
+    a = p.parse_args()
+
+    df = pd.read_parquet(a.data).head(8)
+    ds = Dataset.from_dict({"prompt": [list(m) for m in df["messages"]], "label": list(df["label"])})
+    # optim: transformers defaults to fused AdamW (torch's _fused_adam), which fails on the neuron device at
+    # execution; --no-foreach also replaces the optimizer and gradient clipping, whose _foreach_mul_ fails too.
+    cfg = GRPOConfig(output_dir=a.out, max_steps=a.steps, per_device_train_batch_size=a.group, num_generations=a.group,
+                     max_completion_length=32, learning_rate=1e-6, logging_steps=1, report_to=[],
+                     bf16=True, use_vllm=False, optim="adamw_torch", save_strategy="no", dataloader_num_workers=0)
+    optimizers = (None, None)
+    if a.no_foreach:
+        import functools
+        from transformers import AutoModelForCausalLM
+        torch.nn.utils.clip_grad_norm_ = functools.partial(torch.nn.utils.clip_grad_norm_, foreach=False)
+        model = AutoModelForCausalLM.from_pretrained(a.model, dtype=torch.bfloat16)
+        optimizers = (torch.optim.AdamW(model.parameters(), lr=cfg.learning_rate, foreach=False), None)
+    else:
+        model = a.model
+    callbacks = [PushMetrics(a.push_url, a.run)] if a.push_url else []
+    trainer = GRPOTrainer(model=model, optimizers=optimizers, reward_funcs=digits_reward if a.reward == "digits" else boxed_reward, args=cfg, train_dataset=ds, callbacks=callbacks)
+    print("[INFO] trainer device:", trainer.accelerator.device, "model device:", next(trainer.model.parameters()).device,
+          flush=True)
+    trainer.train()
+    print("[DONE] TRL GRPOTrainer finished", a.steps, "steps on", next(trainer.model.parameters()).device)
+
+
+if __name__ == "__main__":
+    main()
