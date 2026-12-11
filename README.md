@@ -1,0 +1,103 @@
+# AWS Neuron: Reference Architectures & Examples <!-- omit from toc -->
+
+This is not an official AWS project. It is not affiliated with or endorsed
+by [awslabs](https://github.com/awslabs) or
+[awslabs/awsome-distributed-ai](https://github.com/awslabs/awsome-distributed-ai).
+It is derived from `awslabs/awsome-distributed-ai` at commit
+[`0da8f9a`](https://github.com/awslabs/awsome-distributed-ai/commit/0da8f9a13de7db18e8ac94637067097a58f0d8df)
+(MIT-0 licensed), adapted to AWS Trainium and Inferentia (the AWS Neuron
+SDK) instead of NVIDIA GPUs.
+
+This repository holds reference architectures and runnable examples for
+distributed training, inference, and monitoring on AWS Trainium and AWS
+Inferentia, across [Amazon Elastic Kubernetes Service (Amazon
+EKS)](https://docs.aws.amazon.com/eks/latest/userguide/getting-started-console.html),
+[Amazon SageMaker HyperPod](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-hyperpod.html)
+(EKS or Slurm orchestration), [AWS Parallel Computing Service (AWS
+PCS)](https://aws.amazon.com/pcs/), and [AWS
+ParallelCluster](https://docs.aws.amazon.com/parallelcluster/latest/ug/what-is-aws-parallelcluster.html).
+
+Content generic enough to apply unchanged to an NVIDIA GPU cluster (a plain
+VPC template, a generic Prometheus/Grafana stack, a generic healthcheck)
+belongs in, and is linked from here to,
+[awslabs/awsome-distributed-ai](https://github.com/awslabs/awsome-distributed-ai)
+rather than copied. This repository only carries the Neuron-specific delta.
+It does not host model definitions or operator implementations — model
+ports belong upstream (for example in vLLM or a Neuron plugin); see
+[docs/model-support-policy.md](./docs/model-support-policy.md).
+
+## Status
+
+This repository is in an early, skeleton stage. The table below reflects
+what actually exists today — not what is planned.
+
+| Area | Status |
+| --- | --- |
+| `architectures/amazon-eks` — single-node Amazon EKS cluster with a Trainium (`trn2.3xlarge`) node group, Capacity Block and Spot variants | In progress |
+| `architectures/` — SageMaker HyperPod (EKS/Slurm), AWS PCS, AWS ParallelCluster | Planned |
+| `examples/training/` | Planned |
+| `examples/inference/` | Planned |
+| `examples/use-cases/` | Planned |
+| `micro-benchmarks/` | Planned |
+| `validation/` | Planned |
+| `observability/` | Planned |
+
+## Repository Layout
+
+```
+├── architectures/               # Cluster reference architectures (CloudFormation, Terraform)
+├── examples/                    # Runnable training, inference, and use-case examples
+│   ├── training/                 #   framework-centric training examples
+│   ├── inference/                 #   framework-centric inference/serving examples
+│   └── use-cases/                 #   model- or application-specific examples
+├── validation/                  # Environment and cluster health validation tools
+├── observability/                # Monitoring, metrics exporters, and profiling
+├── micro-benchmarks/             # Collective-communication and kernel-level micro-benchmarks
+└── docs/                         # Cross-cutting documentation
+```
+
+See [docs/README.md](./docs/README.md) for the planned layout in more
+detail, and [AGENTS.md](./AGENTS.md) for the placement rules used when
+deciding where new content goes.
+
+## Architectures
+
+| Name | Category | Usage |
+| --- | --- | --- |
+| [`amazon-eks`](./architectures/amazon-eks) | Compute | Single-node Amazon EKS cluster with a Trainium node group (Capacity Block or Spot) |
+
+Additional architectures (SageMaker HyperPod EKS/Slurm, AWS PCS, AWS
+ParallelCluster) are planned; see [Status](#status).
+
+## Examples
+
+Planned. Examples will be organized the same way as in
+`awslabs/awsome-distributed-ai`:
+
+- **`examples/training/`** and **`examples/inference/`** are
+  *framework-centric*: the training or inference engine is the subject
+  (e.g. `training/nxd-training/`, `inference/vllm/`).
+- **`examples/use-cases/`** is *use-case-centric*: a specific model or task
+  is the subject and the framework is incidental.
+
+## Validation and Observability
+
+Planned. Environment and cluster health validation for Neuron nodes will
+live under `validation/`; monitoring stacks and Neuron device metrics
+exporters will live under `observability/`.
+
+## Micro-benchmarks
+
+Planned. Collective-communication and kernel-level micro-benchmarks for
+Trainium/Inferentia will live under `micro-benchmarks/`.
+
+## Contributing
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the contribution process and
+[AGENTS.md](./AGENTS.md) for repository conventions, including the rule
+that generic (non-Neuron-specific) content belongs in
+`awslabs/awsome-distributed-ai` rather than here.
+
+## License
+
+This project is licensed under the [MIT-0](./LICENSE) license.

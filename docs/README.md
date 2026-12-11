@@ -1,0 +1,22 @@
+# Docs — planned layout
+
+This directory holds cross-cutting documentation that applies across more
+than one example or architecture. It mirrors the role of `docs/` in
+[awslabs/awsome-distributed-ai](https://github.com/awslabs/awsome-distributed-ai)
+(for example, its [EFA cheatsheet](https://github.com/awslabs/awsome-distributed-ai/blob/main/docs/efa-cheatsheet.md)),
+but scoped to AWS Neuron.
+
+Nothing under this directory is final; the list below is a plan, not a
+commitment to a specific name or scope.
+
+| Planned document | Purpose |
+| --- | --- |
+| [`model-support-policy.md`](./model-support-policy.md) | Why this repository does not host model definitions or operator implementations, and where they belong instead. Exists today. |
+| `neuron-sdk-compatibility.md` | A running table of which examples were last verified against which Neuron SDK release, used to apply the "stale" rule in [AGENTS.md](../AGENTS.md). |
+| `efa-on-trainium.md` | EFA tuning notes specific to Trainium/Inferentia instances, cross-linking to the generic EFA guidance in `awslabs/awsome-distributed-ai` rather than repeating it. |
+| `capacity-block-and-spot.md` | Notes on using EC2 Capacity Blocks and Spot capacity for Trainium node groups, referenced from `architectures/amazon-eks`. |
+
+As `architectures/`, `examples/`, `validation/`, `observability/`, and
+`micro-benchmarks/` grow beyond the current skeleton, add documents here
+only when the content is genuinely cross-cutting — documentation specific
+to one example belongs in that example's own `README.md`.
