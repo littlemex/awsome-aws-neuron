@@ -1,0 +1,4 @@
+transformers==5.27.1
+pandas==3.1.2
+pyarrow==26.0.1
+huggingface_hub==2.7.0
