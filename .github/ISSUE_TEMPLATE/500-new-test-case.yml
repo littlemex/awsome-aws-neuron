@@ -1,0 +1,40 @@
+name: "New Test Case Proposal"
+description: Propose a new distributed training or inference test case on AWS Neuron.
+title: "[Test Case]: "
+labels: ["new-test-case"]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Test Case Name
+      description: A concise name for the proposed test case.
+      placeholder: e.g., "Llama 3.1 70B fine-tuning with NxD Training on trn2.48xlarge"
+    validations:
+      required: true
+  - type: input
+    id: framework
+    attributes:
+      label: Training/Inference Framework
+      description: Which framework or engine will this test case use?
+      placeholder: e.g., NxD Training, NxD Inference, PyTorch/XLA, vLLM (Neuron plugin), JAX
+    validations:
+      required: true
+  - type: textarea
+    id: model-task
+    attributes:
+      label: Model & Task Description
+      description: Describe the model architecture, size, and task.
+      placeholder: |
+        - Model architecture: [e.g., Llama, Mixtral, Qwen]
+        - Model size: [e.g., 8B, 70B parameters]
+        - Task: [e.g., pre-training, fine-tuning, serving]
+        - Target hardware: [e.g., trn2.48xlarge, inf2.48xlarge]
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Add any other context, references, or related issues.
+    validations:
+      required: false

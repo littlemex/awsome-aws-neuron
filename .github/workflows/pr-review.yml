@@ -1,0 +1,334 @@
+name: PR Review
+
+on:
+  pull_request:
+    branches:
+      - main
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  code-review:
+    name: Code Review and Analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout PR Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: List changed files
+        id: changed-files
+        run: |
+          echo "::group::Listing changed files"
+          git diff --name-only --diff-filter=ACMR \
+            "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
+            > changed-files.txt
+          cat changed-files.txt
+          echo "::endgroup::"
+
+      - name: Install Code Analysis Tools
+        run: pip install pylint flake8 bandit semgrep
+
+      - name: Run Static Analysis
+        run: |
+          echo "::group::Running Static Analysis"
+
+          mkdir -p review-results
+          CHANGED_PY=$(grep -E "\.py$" changed-files.txt || true)
+          CHANGED_SH=$(grep -E "\.sh$" changed-files.txt || true)
+
+          if [ -n "$CHANGED_PY" ]; then
+            echo "Checking Python files..."
+            pylint --output-format=json $CHANGED_PY > review-results/pylint-results.json 2>/dev/null || true
+            flake8 --format=json --output-file=review-results/flake8-results.json $CHANGED_PY 2>/dev/null || true
+            python3 -m py_compile $CHANGED_PY 2>&1 | tee review-results/python-syntax-errors.log || true
+          fi
+
+          if [ -n "$CHANGED_SH" ]; then
+            echo "Checking shell scripts..."
+            for script in $CHANGED_SH; do
+              bash -n "$script" 2>&1 | tee -a review-results/shell-check.log || true
+            done
+          fi
+
+          echo "Checking for likely hardcoded secrets in changed files..."
+          if [ -s changed-files.txt ]; then
+            xargs -r grep -I -n -i -E "password|secret|token|key" -- < changed-files.txt 2>/dev/null \
+              | grep -v "example\|test\|mock" \
+              | grep -E "(=|:).*[a-zA-Z0-9]{20,}" \
+              > review-results/potential-secrets.log || true
+          fi
+
+          echo "::endgroup::"
+
+      - name: Upload Review Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-review-results
+          path: review-results/
+          retention-days: 30
+
+  security-scan:
+    name: Security Best Practices Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout PR Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: List changed files
+        run: |
+          git diff --name-only --diff-filter=ACMR \
+            "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
+            > changed-files.txt
+          cat changed-files.txt
+
+      - name: Run Security Scans
+        run: |
+          echo "::group::Running Security Scans"
+
+          mkdir -p security-results
+          CHANGED_PY=$(grep -E "\.py$" changed-files.txt || true)
+          CHANGED_DOCKERFILES=$(grep -E "Dockerfile" changed-files.txt || true)
+
+          if [ -n "$CHANGED_PY" ]; then
+            pip install bandit
+            bandit -f json -o security-results/bandit-results.json $CHANGED_PY || true
+            bandit -f txt -o security-results/bandit-report.txt $CHANGED_PY || true
+          fi
+
+          if [ -s changed-files.txt ]; then
+            echo "Checking for hardcoded credentials in changed files..."
+            xargs -r grep -I -n -E "(password|passwd|pwd)\s*=\s*[\"'][^\"']{8,}[\"']" -- < changed-files.txt \
+              > security-results/credentials-check.log 2>/dev/null || true
+            xargs -r grep -I -n -E "(api_key|apikey|api-key)\s*=\s*[\"'][^\"']{10,}[\"']" -- < changed-files.txt \
+              >> security-results/credentials-check.log 2>/dev/null || true
+            xargs -r grep -I -n -E "(secret|token)\s*=\s*[\"'][^\"']{15,}[\"']" -- < changed-files.txt \
+              >> security-results/credentials-check.log 2>/dev/null || true
+
+            echo "Checking for http:// instead of https://..."
+            xargs -r grep -I -n "http://" -- < changed-files.txt \
+              | grep -v "localhost\|127.0.0.1\|example.com" \
+              > security-results/insecure-http.log 2>/dev/null || true
+          fi
+
+          for dockerfile in $CHANGED_DOCKERFILES; do
+            if [ -f "$dockerfile" ]; then
+              echo "Checking $dockerfile..." >> security-results/dockerfile-security.log
+              if ! grep -q "USER" "$dockerfile"; then
+                echo "  [WARN] $dockerfile does not specify USER - container runs as root" >> security-results/dockerfile-security.log
+              fi
+              if grep -E "^ADD" "$dockerfile" > /dev/null 2>&1; then
+                echo "  [WARN] $dockerfile uses ADD - prefer COPY for better security" >> security-results/dockerfile-security.log
+              fi
+            fi
+          done
+
+          echo "::endgroup::"
+
+      - name: Check Security Gate
+        run: |
+          if [ -f "security-results/bandit-results.json" ]; then
+            CRITICAL=$(python3 -c "import json; data=json.load(open('security-results/bandit-results.json')); print(len([r for r in data.get('results', []) if r.get('issue_severity') == 'HIGH']))" 2>/dev/null || echo 0)
+            if [ "$CRITICAL" -gt 0 ]; then
+              echo "High-severity bandit findings in changed files - see uploaded artifact."
+              exit 1
+            fi
+          fi
+          echo "No high-severity bandit findings in changed files."
+
+      - name: Upload Security Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-scan-results
+          path: security-results/
+          retention-days: 30
+
+  pin-check:
+    name: Dependency Pinning Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout PR Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Check for unpinned images and Helm charts
+        run: |
+          echo "::group::Checking dependency pinning in changed files"
+
+          git diff --name-only --diff-filter=ACMR \
+            "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
+            > changed-files.txt
+
+          VIOLATIONS=0
+
+          for f in $(cat changed-files.txt); do
+            [ -f "$f" ] || continue
+
+            if grep -E "^\s*FROM\s+\S+:latest(\s|$)" "$f" > /dev/null 2>&1; then
+              echo "[FAIL] $f: uses an image tag of 'latest' - pin to a version or digest."
+              VIOLATIONS=$((VIOLATIONS + 1))
+            fi
+
+            if grep -i "neuron-helm-chart" "$f" > /dev/null 2>&1; then
+              if grep -i "neuron-helm-chart" "$f" | grep -v -- "--version" > /dev/null 2>&1; then
+                echo "[FAIL] $f: installs neuron-helm-chart without --version - pin the chart version."
+                VIOLATIONS=$((VIOLATIONS + 1))
+              fi
+            fi
+          done
+
+          echo "::endgroup::"
+
+          if [ "$VIOLATIONS" -gt 0 ]; then
+            echo "Found $VIOLATIONS unpinned dependency reference(s) in changed files."
+            exit 1
+          fi
+          echo "No unpinned dependency references found in changed files."
+
+  markdownlint:
+    name: Markdown Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout PR Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Lint changed Markdown files
+        run: |
+          git diff --name-only --diff-filter=ACMR \
+            "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
+            > changed-files.txt
+
+          CHANGED_MD=$(grep -E "\.md$" changed-files.txt || true)
+
+          if [ -z "$CHANGED_MD" ]; then
+            echo "No changed Markdown files."
+            exit 0
+          fi
+
+          npx --yes markdownlint-cli2 $CHANGED_MD
+
+  cfn-lint:
+    name: CloudFormation Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout PR Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Lint changed architecture templates
+        run: |
+          git diff --name-only --diff-filter=ACMR \
+            "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
+            > changed-files.txt
+
+          CHANGED_YAML=$(grep -E "^architectures/.*\.ya?ml$" changed-files.txt || true)
+
+          if [ -z "$CHANGED_YAML" ]; then
+            echo "No changed CloudFormation templates under architectures/."
+            exit 0
+          fi
+
+          pip install cfn-lint
+          cfn-lint $CHANGED_YAML
+
+  secret-id-scan:
+    name: Secret and Account ID Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout PR Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Scan changed files for account IDs, ARNs, and Capacity Reservation IDs
+        run: |
+          echo "::group::Scanning changed files"
+
+          git diff --name-only --diff-filter=ACMR \
+            "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
+            > changed-files.txt
+
+          FOUND=0
+
+          for f in $(cat changed-files.txt); do
+            [ -f "$f" ] || continue
+
+            HITS=$(grep -n -E "arn:aws:[a-zA-Z0-9_-]*:[a-zA-Z0-9_-]*:[0-9]{12}:" "$f" || true)
+            if [ -n "$HITS" ]; then
+              echo "[FAIL] $f: ARN with an account ID"
+              echo "$HITS"
+              FOUND=1
+            fi
+
+            HITS=$(grep -n -E "(^|[^0-9])[0-9]{12}([^0-9]|$)" "$f" || true)
+            if [ -n "$HITS" ]; then
+              echo "[FAIL] $f: 12-digit AWS account ID"
+              echo "$HITS"
+              FOUND=1
+            fi
+
+            HITS=$(grep -n -oE "cr-[0-9a-f]{17}" "$f" | grep -v "cr-0123456789abcdef0" || true)
+            if [ -n "$HITS" ]; then
+              echo "[FAIL] $f: Capacity Reservation ID"
+              echo "$HITS"
+              FOUND=1
+            fi
+          done
+
+          echo "::endgroup::"
+
+          if [ "$FOUND" -ne 0 ]; then
+            echo "Found account ID / ARN / Capacity Reservation ID patterns in changed files."
+            echo "The placeholder cr-0123456789abcdef0 is allowed; real IDs are not."
+            exit 1
+          fi
+          echo "No account ID / ARN / Capacity Reservation ID patterns found."
