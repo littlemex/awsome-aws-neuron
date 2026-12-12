@@ -40,7 +40,7 @@ spec:
               pip list 2>/dev/null | grep -iE '^(torch|torch-neuronx|transformers|trl|accelerate|datasets) '
               python3 /opt/grpo/prepare_gsm8k.py --out-dir /work/gsm8k
               python3 -c 'from huggingface_hub import snapshot_download; snapshot_download("Qwen/Qwen3-0.6B", revision="$(MODEL_REVISION)", local_dir="/work/model")'
-              python3 /opt/grpo/grpo_trl.py --model /work/model --data /work/gsm8k/train.parquet --steps 2 --group 4 --reward digits --no-foreach
+              python3 /opt/grpo/grpo_trl.py --model /work/model --data /work/gsm8k/train.parquet --steps 2 --group 4 --reward digits
           resources:
             limits:
               aws.amazon.com/neuron: 1

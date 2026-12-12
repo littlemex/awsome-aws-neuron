@@ -1,6 +1,6 @@
 # GRPO with Hugging Face TRL on AWS Trainium
 
-[TRL](https://github.com/huggingface/trl)'s `GRPOTrainer` on the native PyTorch `neuron` device of the Neuron SDK, with generation by `transformers` (`use_vllm=False`). Hugging Face Accelerate places the model on Trainium when `ACCELERATE_TORCH_DEVICE=neuron` is set; nothing else in TRL is changed.
+[TRL](https://github.com/huggingface/trl)'s `GRPOTrainer` on the native PyTorch `neuron` device of the Neuron SDK, with generation by `transformers` (`use_vllm=False`). Hugging Face Accelerate places the model on Trainium when `ACCELERATE_TORCH_DEVICE=neuron` is set, and `model_init_kwargs={"device_map": None}` keeps the whole model on that one NeuronCore; nothing else in TRL is changed.
 
 It is a smoke test, not a training recipe: the Job runs two steps of four completions of 32 tokens.
 
@@ -30,8 +30,8 @@ The log shows the device the trainer chose, one dictionary of metrics per step, 
 
 ```text
 [INFO] trainer device: neuron model device: neuron:0
-{'loss': '7.078e-08', 'grad_norm': '23.5', 'learning_rate': '1e-06', 'num_tokens': '464', ...
-{'loss': '-2.086e-07', 'grad_norm': '22.75', 'learning_rate': '5e-07', 'num_tokens': '916', ...
+{'loss': '-5.96e-08', 'grad_norm': '22.5', 'learning_rate': '1e-06', 'num_tokens': '464', ...
+{'loss': '-2.086e-07', 'grad_norm': '22.87', 'learning_rate': '5e-07', 'num_tokens': '916', ...
 [DONE] TRL GRPOTrainer finished 2 steps on neuron:0
 ```
 
@@ -42,7 +42,6 @@ The log shows the device the trainer chose, one dictionary of metrics per step, 
 | `--steps` | 1 | Trainer steps (`max_steps`) |
 | `--group` | 2 | Completions per prompt (`num_generations`), also the per-device batch size; the Job uses 4 |
 | `--reward` | `gsm8k` | `gsm8k` (boxed answer equals the label) or `digits` (share of digit characters, a smoke-test reward that gives a non-zero advantage) |
-| `--no-foreach` | off | Use `torch.optim.AdamW(foreach=False)` and gradient clipping with `foreach=False`; the Job sets it, see Known limits |
 | `--push-url` | `$RL_PUSHGATEWAY_URL` | Pushgateway base URL; when set, every logged step is pushed as `rl_*` gauges |
 | `--run` | `$RL_RUN` or `grpo-trl` | Value of the `run` label of the pushed metrics |
 
@@ -62,7 +61,7 @@ kubectl delete configmap grpo-trl-scripts
 
 ## Known limits
 
-- torch's `_foreach` kernels fail on the `neuron` device inside the Trainer's optimizer step: the default fused AdamW fails at execution, and so does gradient clipping (`torch.nn.utils.clip_grad_norm_` through Accelerate, in `_clip_grads_with_norm_`, operation `aten::_foreach_mul_.Tensor`) on the second step. `--no-foreach` runs both without `_foreach` kernels and is set in the Job. The plain PyTorch example runs `clip_grad_norm_` with its defaults without this failure, so the trigger is narrower than `_foreach_mul_` itself and is not isolated yet.
+- TRL loads a model given by path with `device_map="auto"` on any device other than the CPU. On a trn2.3xlarge that spreads the model over all four logical NeuronCores, and gradient clipping across them fails at execution (`aten::_foreach_mul_.Tensor`, or `aten::mul_.Tensor` with `foreach=False`). The script sets `device_map=None`, which keeps the model on one NeuronCore.
 - vLLM generation (`use_vllm=True`) is not used: TRL's vLLM integration expects a CUDA vLLM server or colocated engine.
 - The first step compiles every graph and dominates a short run.
 
@@ -70,5 +69,4 @@ kubectl delete configmap grpo-trl-scripts
 
 | Date | Neuron SDK | Container | Instance | Orchestrator | Result |
 |---|---|---|---|---|---|
-| 2026-12-12 | 2.34.0 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` | trn2.3xlarge, 1 device, Spot | Amazon EKS 1.36 | 2 steps with `--no-foreach`, grad norm 23.5 and 22.75 |
-| 2026-12-12 | 2.34.0 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` | trn2.3xlarge, 1 device, Capacity Block | Amazon EKS 1.36 | 2 steps with `--no-foreach`, grad norm 23.5 and 22.75 |
+| 2026-12-13 | 2.34.0 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` | trn2.3xlarge, 1 device, Capacity Block | Amazon EKS 1.36 | 2 steps with transformers' default optimizer (`adamw_torch_fused`), grad norm 22.5 and 22.87 |
