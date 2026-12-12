@@ -126,4 +126,5 @@ A Capacity Block node group stack is deleted the same way, with its own stack na
 
 | Date | Neuron SDK | Helm chart | Instance | Capacity | Amazon EKS | awsome-distributed-ai commit |
 |---|---|---|---|---|---|---|
-| 2026-12-12 | 2.34.0 (device plugin 2.34.0.0) | neuron-helm-chart 1.12.0 | trn2.3xlarge, 1 node | Spot | 1.36 | `0da8f9a` |
+| 2026-12-12 | 2.34.0 (device plugin 2.34.0.0) | neuron-helm-chart 1.12.0 | trn2.3xlarge, 1 and 2 nodes, and back to 0 | Spot | 1.36 | `0da8f9a` |
+| 2026-12-12 | 2.34.0 (device plugin 2.34.0.0) | neuron-helm-chart 1.12.0 | trn2.3xlarge, 1 node, the node group stack completed in 2 minutes 17 seconds | Capacity Block | 1.36 | `0da8f9a` |
