@@ -9,7 +9,7 @@ JaxRuntimeError: INTERNAL: nrta_execute_schedule failed during executable submis
 
 The name of the missing input follows the position of the zero-element argument: `input2` when it is the second of three arguments, `input1` when it is the first of two. It passes when the zero-element array is the last argument, or when it is not used.
 
-Tunix's GRPO trainer hits this in its train step through a module of the shape `(tensor<f32>, tensor<0xi32>, tensor<f32>)`.
+The common way to get there is a whole-array update of a 0-d array: `jnp.float32(1).at[()].set(2.0)` lowers to `jit(scatter)` with arguments `(f32[], i32[0], f32[])`, the zero-element array being the scatter indices, and fails the same way. Tunix's GRPO trainer hits it this way in its train step.
 
 ## Environment
 
@@ -40,6 +40,9 @@ ERROR  TDRV:kbl_model_verify_io_tensor_set  Unable to find input tensor input2 i
 [PASS] (f32, i32[0]) -> (a, z.sum())           zero-element array last
 ERROR  TDRV:kbl_model_verify_io_tensor_set  Unable to find input tensor input1 in input set
 [FAIL] (i32[0], f32) -> (z.sum(), a)           zero-element array first: JaxRuntimeError: INTERNAL: nrta_execute_schedule failed during executable submission. [General]: [NRT_INVALID] status_code=2. ...
+ERROR  TDRV:kbl_model_verify_io_tensor_set  Unable to find input tensor input2 in input set
+[FAIL] 0-d x.at[()].set(2.0)                    jit(scatter) with i32[0] indices: JaxRuntimeError: INTERNAL: nrta_execute_schedule failed during executable submission. [General]: [NRT_INVALID] status_code=2. ...
+[PASS] 1-d y.at[0].set(2.0)                     control: non-empty indices
 ```
 
 ## What is known so far
