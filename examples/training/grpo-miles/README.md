@@ -73,4 +73,5 @@ kubectl delete configmap grpo-miles-launch
 
 | Date | Neuron SDK | Image | Instance | Orchestrator | Result |
 |---|---|---|---|---|---|
-| 2026-12-12 | 2.33.0 | miles `daa739af`, `docker/Dockerfile.neuron` | trn2.3xlarge, 1 device | Amazon EKS 1.36 | 2 rollouts, weight sync 1.55 s |
+| 2026-12-12 | 2.33.0 | miles `daa739af`, `docker/Dockerfile.neuron` | trn2.3xlarge, 1 device, Spot | Amazon EKS 1.36 | 2 rollouts, weight sync 1.55 s |
+| 2026-12-12 | 2.33.0 | miles `daa739af`, `docker/Dockerfile.neuron` | trn2.3xlarge, 1 device, Capacity Block | Amazon EKS 1.36 | 2 rollouts, weight sync 20.87 s on the first and 1.50 s on the second |
