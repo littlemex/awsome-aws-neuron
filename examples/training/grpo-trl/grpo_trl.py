@@ -57,30 +57,20 @@ def main() -> None:
     p.add_argument("--out", default="/tmp/trl-out")
     p.add_argument("--reward", choices=["gsm8k", "digits"], default="gsm8k")
     p.add_argument("--group", type=int, default=2, help="generations per prompt")
-    p.add_argument("--no-foreach", action="store_true",
-                   help="run AdamW and gradient clipping without torch's _foreach kernels")
     p.add_argument("--push-url", default=os.environ.get("RL_PUSHGATEWAY_URL", ""))
     p.add_argument("--run", default=os.environ.get("RL_RUN", "grpo-trl"))
     a = p.parse_args()
 
     df = pd.read_parquet(a.data).head(8)
     ds = Dataset.from_dict({"prompt": [list(m) for m in df["messages"]], "label": list(df["label"])})
-    # optim: transformers defaults to fused AdamW (torch's _fused_adam), which fails on the neuron device at
-    # execution; --no-foreach also replaces the optimizer and gradient clipping, whose _foreach_mul_ fails too.
+    # TRL loads a model given by path with device_map="auto" on any non-CPU device, which spreads it over every
+    # visible NeuronCore (4 on a trn2.3xlarge); device_map=None keeps the whole model on the trainer's device.
     cfg = GRPOConfig(output_dir=a.out, max_steps=a.steps, per_device_train_batch_size=a.group, num_generations=a.group,
                      max_completion_length=32, learning_rate=1e-6, logging_steps=1, report_to=[],
-                     bf16=True, use_vllm=False, optim="adamw_torch", save_strategy="no", dataloader_num_workers=0)
-    optimizers = (None, None)
-    if a.no_foreach:
-        import functools
-        from transformers import AutoModelForCausalLM
-        torch.nn.utils.clip_grad_norm_ = functools.partial(torch.nn.utils.clip_grad_norm_, foreach=False)
-        model = AutoModelForCausalLM.from_pretrained(a.model, dtype=torch.bfloat16)
-        optimizers = (torch.optim.AdamW(model.parameters(), lr=cfg.learning_rate, foreach=False), None)
-    else:
-        model = a.model
+                     bf16=True, use_vllm=False, save_strategy="no", dataloader_num_workers=0,
+                     model_init_kwargs={"device_map": None})
     callbacks = [PushMetrics(a.push_url, a.run)] if a.push_url else []
-    trainer = GRPOTrainer(model=model, optimizers=optimizers, reward_funcs=digits_reward if a.reward == "digits" else boxed_reward, args=cfg, train_dataset=ds, callbacks=callbacks)
+    trainer = GRPOTrainer(model=a.model, reward_funcs=digits_reward if a.reward == "digits" else boxed_reward, args=cfg, train_dataset=ds, callbacks=callbacks)
     print("[INFO] trainer device:", trainer.accelerator.device, "model device:", next(trainer.model.parameters()).device,
           flush=True)
     trainer.train()
