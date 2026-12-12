@@ -1,0 +1,30 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: repro-inplace-mul-across-cores
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    spec:
+      restartPolicy: Never
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: repro
+          image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04
+          command: ["bash", "-c"]
+          args:
+            - pip list 2>/dev/null | grep -iE '^(torch|torch-neuronx) ' && timeout 1200 python3 -u /repro/clip_across_cores.py 2>&1 | grep -E '^\['
+          resources:
+            limits:
+              aws.amazon.com/neuron: 1
+          volumeMounts:
+            - name: repro
+              mountPath: /repro
+      volumes:
+        - name: repro
+          configMap:
+            name: repro-inplace-mul-across-cores
