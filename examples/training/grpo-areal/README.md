@@ -60,11 +60,12 @@ A run takes about 25 minutes; most of it is package installation and the Neuron 
 
 | Check | What it shows |
 |---|---|
+| `device_is_neuron` | The trainer's device type is `neuron`; `setup.sh` stops before training otherwise |
 | `all_steps_ran` | The trainer logged both steps |
 | `gradient_finite` | Every step logged a finite gradient norm |
 | `gradient_nonzero_once` | At least one step had a non-zero gradient norm. A step whose groups all got equal rewards has no advantage, so a zero in one step is correct |
-| `engine_loaded_every_step` | The rollout engine copied new weights into the model it serves at least once per step, the same number of tensors each time. The copy fails, instead of skipping, when a loaded tensor has no tensor of the same name and shape in the served model |
-| `engine_weights_changed` | At least one of those updates changed a tensor, so the engine served weights the trainer had updated |
+| `engine_loaded_every_step` | The rollout engine copied weights into the model it serves at least as many times as there were steps, the same number of tensors each time. The copy fails, instead of skipping, when a loaded tensor has no tensor of the same name and shape in the served model |
+| `engine_weights_changed` | At least one update loaded tensors that differ from those of the update before it, so new weights reached the model the engine serves. The first update has nothing to compare with and always reports 0 |
 | `scripts_match_checkout` | The pod ran the files of the checkout |
 
 <<FILL areal sample>>
@@ -86,9 +87,9 @@ kubectl delete configmap grpo-areal-scripts
 - The weight update can be requested before the trainer has finished writing the checkpoint. The server then answers 400 ("No .safetensors files found") and AReaL's retry succeeds on a later attempt.
 - AReaL declares Python below 3.13; the Neuron containers use Python 3.14, so `setup.sh` installs AReaL with `--ignore-requires-python`.
 - The recipe file is AReaL's `gsm8k_grpo_cpu.yaml`, which has the small-batch settings; the device comes from the platform, and `setup.sh` stops when the trainer's platform is not `neuron`.
+- The checks show that new weights were copied into the served model, not that the next generation used them; that comparison is tracked in #FOLLOWUP.
 - One trn2.3xlarge and one NeuronCore per side. Tensor parallelism, multi-node and trn2.48xlarge are not covered.
 
 ## Verified environment
 
 <<FILL areal verified>>
-

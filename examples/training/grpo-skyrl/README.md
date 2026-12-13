@@ -7,7 +7,7 @@
 | `rollout` | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` | 1 | `skyrl.backends.skyrl_train.inference_servers.vllm_server_actor` |
 | `trainer` | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` | 1 | `skyrl.train.entrypoints.main_base` (GRPO, FSDP) |
 
-It is a smoke test: two training steps of two prompts with four samples each and 256 response tokens, with one delta weight sync into the server after every step. Qwen3's thinking mode is off (`generator.chat_template_kwargs.enable_thinking=false`), so that the answers fit in 256 tokens and the GSM8K reward differs between samples.
+It is a smoke test: two training steps of two prompts with four samples each and 256 response tokens, with a delta weight sync into the server before training and after every step. Qwen3's thinking mode is off (`generator.chat_template_kwargs.enable_thinking=false`), so that the answers fit in 256 tokens and the GSM8K reward differs between samples.
 
 | File | Purpose |
 |---|---|
@@ -58,11 +58,12 @@ A run takes about 25 minutes; most of it is package installation and the Neuron 
 
 | Check | What it shows |
 |---|---|
+| `device_is_neuron` | The trainer's device type is `neuron`; `setup.sh` stops before training otherwise |
 | `all_steps_ran` | The trainer logged both steps |
 | `gradient_finite` | Every step logged a finite gradient norm |
 | `gradient_nonzero_once` | At least one step had a non-zero gradient norm. A step whose groups all got equal rewards has no advantage, so a zero in one step is correct |
-| `engine_loaded_every_step` | The rollout engine copied new weights into the model it serves at least once per step, the same number of tensors each time. The copy fails, instead of skipping, when a loaded tensor has no tensor of the same name and shape in the served model |
-| `engine_weights_changed` | At least one of those updates changed a tensor, so the engine served weights the trainer had updated |
+| `engine_loaded_every_step` | The rollout engine copied weights into the model it serves at least as many times as there were steps, the same number of tensors each time. The copy fails, instead of skipping, when a loaded tensor has no tensor of the same name and shape in the served model |
+| `engine_weights_changed` | At least one update loaded tensors that differ from those of the update before it, so new weights reached the model the engine serves. The first update has nothing to compare with and always reports 0 |
 | `scripts_match_checkout` | The pod ran the files of the checkout |
 
 <<FILL skyrl sample>>
@@ -84,9 +85,9 @@ kubectl delete configmap grpo-skyrl-scripts
 - vLLM Neuron rejects requests that ask for log probabilities, so the recipe sets `generator.sampling_params.logprobs=null` and turns evaluation off (`trainer.eval_interval=-1`), because the evaluation sampling parameters ask for them.
 - SkyRL declares a Python range that excludes 3.14; `setup.sh` installs it with `--ignore-requires-python`. The trainer installs vLLM 0.33.0 without dependencies only for its config and weight-transfer types. It also installs `vllm-router`, because SkyRL's HTTP inference client imports it even when it talks to an external server.
 - The trainer starts a single-node Ray cluster with `--num-gpus=1`, because SkyRL places its policy worker on a Ray `GPU` resource. The resource is only a placement token; the worker runs on the NeuronCore the container was given.
+- The checks show that new weights were copied into the served model, not that the next generation used them; that comparison is tracked in #FOLLOWUP.
 - One trn2.3xlarge and one NeuronCore per side. Tensor parallelism, multi-node and trn2.48xlarge are not covered.
 
 ## Verified environment
 
 <<FILL skyrl verified>>
-

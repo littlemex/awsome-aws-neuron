@@ -7,13 +7,16 @@ whose groups all got equal rewards has no advantage, so a zero there is correct)
 
 The Neuron patch makes the rollout engine log "Neuron weight update: copied N tensors (M left on meta), K changed since
 the previous update" each time it copies new weights into the model it serves; the engine checks ask for one such
-update per step, each copying the same number of tensors, and for at least one update that changed a tensor.
+update for every step (the engine may also load weights before the first step), each copying the same number of
+tensors, and for at least one update whose tensors differ from those of the update before it. The trainer's device
+type, written by setup.sh to /work/trainer.device, must be neuron.
 
   python3 skyrl_result.py <train log> <rollout log> <number of steps> <result.json>
 """
 
 import json
 import math
+import os
 import re
 import sys
 
@@ -35,10 +38,12 @@ def main() -> None:
     grad_norms = floats("grad_norm", log)
     syncs = floats("timing/sync_weights", log)
     rewards = floats("reward/avg_raw_reward", log)
-    result = {"steps": steps, "grad_norm": grad_norms, "sync_weights_seconds": [round(s, 2) for s in syncs],
+    device = open("/work/trainer.device").read().strip() if os.path.exists("/work/trainer.device") else None
+    result = {"device": device, "steps": steps, "grad_norm": grad_norms, "sync_weights_seconds": [round(s, 2) for s in syncs],
               "raw_rewards": rewards,
               "engine_updates": [{"copied": c, "left_on_meta": m, "changed": k} for c, m, k in updates],
-              "checks": {"all_steps_ran": len(steps) == want,
+              "checks": {"device_is_neuron": device == "neuron",
+                         "all_steps_ran": len(steps) == want,
                          "gradient_finite": len(grad_norms) == want and all(math.isfinite(g) for g in grad_norms),
                          "gradient_nonzero_once": any(math.isfinite(g) and g > 0 for g in grad_norms),
                          "engine_loaded_every_step": len(updates) >= want and len({c for c, _, _ in updates}) == 1

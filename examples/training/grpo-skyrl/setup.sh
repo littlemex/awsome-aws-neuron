@@ -30,6 +30,8 @@ import sys
 from skyrl.backends.skyrl_train.utils.device import device_type
 
 print("[SETUP] SkyRL device:", device_type())
+if sys.argv[1] == "trainer":
+    open("/work/trainer.device", "w").write(device_type())
 # Without a Neuron device SkyRL falls back to another device type and would not train on Trainium.
 if sys.argv[1] == "trainer" and device_type() != "neuron":
     sys.exit("[SETUP] the trainer has no Neuron device")

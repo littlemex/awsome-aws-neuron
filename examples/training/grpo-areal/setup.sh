@@ -36,6 +36,8 @@ import sys
 import areal.infra.platforms as p
 
 print("[SETUP] AReaL platform:", p.current_platform.device_type)
+if sys.argv[1] == "trainer":
+    open("/work/trainer.device", "w").write(p.current_platform.device_type)
 # Without a Neuron device AReaL falls back to its CPU platform and would train on the host.
 if sys.argv[1] == "trainer" and p.current_platform.device_type != "neuron":
     sys.exit("[SETUP] the trainer has no Neuron device")

@@ -3,12 +3,13 @@
 verl's console logger prints one "step:N - key:value - ..." line per step, with 'actor/grad_norm',
 'critic/score/mean' (the mean GSM8K reward of the step) and 'timing_s/update_weights' (the time of the weight sync
 into the vLLM server). The checks ask for every step, a finite gradient norm at every step, a non-zero one at least
-once (a step whose groups all got equal rewards has no advantage, so a zero there is correct), and one weight sync per
-step.
+once (a step whose groups all got equal rewards has no advantage, so a zero there is correct),.
 
 The Neuron patch makes the rollout engine log "Neuron weight update: copied N tensors (M left on meta), K changed since
 the previous update" each time it copies new weights into the model it serves; the engine checks ask for one such
-update per step, each copying the same number of tensors, and for at least one update that changed a tensor.
+update for every step (the engine may also load weights before the first step), each copying the same number of
+tensors, and for at least one update whose tensors differ from those of the update before it. The trainer's device
+type, written by setup.sh to /work/trainer.device, must be neuron.
 
   python3 verl_result.py <train log> <number of steps> <result.json>
 
@@ -17,6 +18,7 @@ Ray forwards the rollout engine's log to the trainer, so both are in the train l
 
 import json
 import math
+import os
 import re
 import sys
 
@@ -41,10 +43,12 @@ def main() -> None:
     grad_norms = per_step("actor/grad_norm")
     syncs = per_step("timing_s/update_weights")
     rewards = per_step("critic/score/mean")
-    result = {"steps": sorted(lines), "grad_norm": grad_norms, "update_weights_seconds": [round(s, 2) for s in syncs],
+    device = open("/work/trainer.device").read().strip() if os.path.exists("/work/trainer.device") else None
+    result = {"device": device, "steps": sorted(lines), "grad_norm": grad_norms, "update_weights_seconds": [round(s, 2) for s in syncs],
               "rewards": rewards,
               "engine_updates": [{"copied": c, "left_on_meta": m, "changed": k} for c, m, k in updates],
-              "checks": {"all_steps_ran": len(lines) == want,
+              "checks": {"device_is_neuron": device == "neuron",
+                         "all_steps_ran": len(lines) == want,
                          "gradient_finite": len(grad_norms) == want and all(math.isfinite(g) for g in grad_norms),
                          "gradient_nonzero_once": any(math.isfinite(g) and g > 0 for g in grad_norms),
                          "engine_loaded_every_step": len(updates) >= want and len({c for c, _, _ in updates}) == 1

@@ -62,11 +62,12 @@ A run takes about 30 minutes; most of it is package installation and the Neuron 
 
 | Check | What it shows |
 |---|---|
+| `device_is_neuron` | The trainer's device type is `neuron`; `setup.sh` stops before training otherwise |
 | `all_steps_ran` | The trainer logged both steps |
 | `gradient_finite` | Every step logged a finite gradient norm |
 | `gradient_nonzero_once` | At least one step had a non-zero gradient norm. A step whose groups all got equal rewards has no advantage, so a zero in one step is correct |
-| `engine_loaded_every_step` | The rollout engine copied new weights into the model it serves at least once per step, the same number of tensors each time. The copy fails, instead of skipping, when a loaded tensor has no tensor of the same name and shape in the served model |
-| `engine_weights_changed` | At least one of those updates changed a tensor, so the engine served weights the trainer had updated |
+| `engine_loaded_every_step` | The rollout engine copied weights into the model it serves at least as many times as there were steps, the same number of tensors each time. The copy fails, instead of skipping, when a loaded tensor has no tensor of the same name and shape in the served model |
+| `engine_weights_changed` | At least one update loaded tensors that differ from those of the update before it, so new weights reached the model the engine serves. The first update has nothing to compare with and always reports 0 |
 | `scripts_match_checkout` | The pod ran the files of the checkout |
 
 <<FILL verl sample>>
@@ -89,9 +90,9 @@ kubectl delete configmap grpo-verl-scripts
 - verl's dataloader workers lose the dataset on Python 3.14, so the recipe sets `data.dataloader_num_workers=0` ([#14](https://github.com/littlemex/awsome-aws-neuron/issues/14)).
 - verl declares a Python range that excludes 3.14, so `setup.sh` installs it with `--ignore-requires-python`. The trainer installs vLLM 0.33.0 and transformers 5.18.0 without dependencies, only for the vLLM config types verl imports; the Neuron PyTorch image has no vLLM. `launch.py` works around Hydra 1.3 on Python 3.14 ([#15](https://github.com/littlemex/awsome-aws-neuron/issues/15)).
 - verl's platform is process-wide, so both pods use the Neuron platform. A trainer on one accelerator family and a rollout on another is not covered.
+- The checks show that new weights were copied into the served model, not that the next generation used them; that comparison is tracked in #FOLLOWUP.
 - One NeuronCore per side. Tensor parallelism, multi-node and trn2.48xlarge are not covered.
 
 ## Verified environment
 
 <<FILL verl verified>>
-
