@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -38,7 +39,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-PRIVATE_REGISTRY = re.compile(r"^[0-9]{12}\.dkr(-ecr)?\.ecr(-fips)?\.[a-z0-9-]+\.(amazonaws\.com(\.cn)?|api\.aws)/")
+# <account>.dkr.ecr[-fips].<region>.amazonaws.com[.cn] and the dual-stack <account>.dkr-ecr[-fips].<region>.on.aws
+PRIVATE_REGISTRY = re.compile(r"^[0-9]{12}\.dkr[.-]ecr(-fips)?\.[a-z0-9-]+\.(amazonaws\.com(\.cn)?|on\.aws)/")
+# A 12-digit number outside a hex string (an image digest) is taken to be an account ID.
+ACCOUNT_ID = re.compile(r"(?<![0-9a-f])[0-9]{12}(?![0-9a-f])")
 JOB_UID_LABEL = "batch.kubernetes.io/controller-uid"
 
 
@@ -98,13 +102,27 @@ def job_pods(job: str) -> list:
     return sorted(pods, key=lambda p: p["metadata"]["creationTimestamp"])
 
 
-def pod_log(pod: dict) -> str:
+def pod_log(pod: dict, failed: list) -> str:
+    """The log of every container of the pod. A container whose log cannot be read after 3 tries is added to failed."""
     name = pod["metadata"]["name"]
     parts = []
     for c in pod["spec"]["containers"]:
         parts.append(f"===== pod/{name} container/{c['name']} =====\n")
-        parts.append(kubectl("logs", name, "-c", c["name"], check=False))
+        for attempt in range(3):
+            try:
+                parts.append(kubectl("logs", name, "-c", c["name"]))
+                break
+            except RuntimeError as e:
+                if attempt == 2:
+                    failed.append(f"pod/{name} container/{c['name']}: {e}")
+                    parts.append("[RUN] the log could not be read\n")
+                else:
+                    time.sleep(10)
     return "".join(parts)
+
+
+def interrupted(signum, frame):
+    raise KeyboardInterrupt(f"signal {signum}")
 
 
 def node_facts(node_name: str) -> dict:
@@ -116,6 +134,16 @@ def node_facts(node_name: str) -> dict:
 
 
 def main() -> None:
+    # SIGTERM and SIGHUP (a closed terminal) clean up like Ctrl-C does.
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+    try:
+        run()
+    except RuntimeError as e:
+        sys.exit(f"[ERROR] {e}")
+
+
+def run() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--job-file", required=True, help="manifest, relative to the example directory")
     p.add_argument("--job", help="the Job whose pod prints the [RESULT] line (default: the manifest's only Job)")
@@ -130,10 +158,6 @@ def main() -> None:
 
     example = Path.cwd()
     rel = example.relative_to(REPO).as_posix()
-    tree_clean = git("status", "--porcelain", "--", rel, "examples/common") == ""
-    if not tree_clean and os.environ.get("ALLOW_DIRTY") != "1":
-        sys.exit(f"[ERROR] {rel} or examples/common has uncommitted changes; commit them, or set ALLOW_DIRTY=1 "
-                 "for a run whose result records tree_clean: false")
     manifest = (example / a.job_file).read_text()
     for name in a.placeholder:
         if not os.environ.get(name):
@@ -153,16 +177,24 @@ def main() -> None:
     files = [example / f for f in a.file] + [HERE / "result_line.py"]
     out_dir = Path(os.environ.get("RESULT_DIR") or Path.home() / "awsome-aws-neuron-results").expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    result_file = out_dir / f"{job}-result.json"
+    # A run that is refused below must not leave the result of an earlier run in place.
+    result_file.unlink(missing_ok=True)
+    tree_clean = git("status", "--porcelain", "--", rel, "examples/common") == ""
+    if not tree_clean and os.environ.get("ALLOW_DIRTY") != "1":
+        sys.exit(f"[ERROR] {rel} or examples/common has uncommitted changes; commit them, or set ALLOW_DIRTY=1 "
+                 "for a run whose result records tree_clean: false")
 
     for other in jobs:
         if kubectl_json("get", "job", other).get("status", {}).get("active"):
             sys.exit(f"[ERROR] job/{other} is still running; wait for it or delete it first")
+    # Foreground deletion returns once the Jobs' pods are gone, so that no pod of an earlier run holds NeuronCores.
     for kind, name in objects:
-        kubectl("delete", kind, name, "--ignore-not-found", "--wait=true")
+        kubectl("delete", kind, name, "--ignore-not-found", "--wait=true", "--cascade=foreground")
     kubectl("delete", "configmap", a.configmap, "--ignore-not-found", "--wait=true")
 
     result = {"example": rel, "commit": git("rev-parse", "HEAD"), "tree_clean": tree_clean, "started": now()}
-    lines, log_file, result_file = [], None, out_dir / f"{job}-result.json"
+    lines, log_file, log_failed = [], None, []
     try:
         kubectl("create", "configmap", a.configmap, *[f"--from-file={f}" for f in files])
         kubectl("apply", "-f", "-", input_text=manifest)
@@ -173,6 +205,10 @@ def main() -> None:
             state = job_state(job)
             if state:
                 break
+            # When another Job of the manifest (the other side of the run) failed, the evidence Job cannot pass.
+            if any(job_state(j) == "Failed" for j in jobs if j != job):
+                print(f"[RUN] {now()} a Job of the manifest failed; stopping the wait", flush=True)
+                break
             for j in jobs:
                 for pod in job_pods(j):
                     phase = pod.get("status", {}).get("phase")
@@ -182,20 +218,24 @@ def main() -> None:
             time.sleep(15)
         result["finished"] = now()
         result["job_succeeded"] = state == "Complete"
+        result["jobs"] = {j: job_state(j) or "running" for j in jobs}
 
         pods = {j: job_pods(j) for j in jobs}
         pod = pods[job][-1] if pods[job] else None
         if pod and pod["spec"].get("nodeName"):
             result["node"] = node_facts(pod["spec"]["nodeName"])
-        result["images"] = sorted({PRIVATE_REGISTRY.sub("<private-ecr>/", c.get("imageID", ""))
+        result["images"] = sorted({ACCOUNT_ID.sub("<account>", PRIVATE_REGISTRY.sub("<private-ecr>/", c.get("imageID", "")))
                                    for ps in pods.values() for p_ in ps
                                    for c in p_.get("status", {}).get("containerStatuses", []) if c.get("imageID")})
         result["kubernetes"] = kubectl_json("version").get("serverVersion", {}).get("gitVersion")
 
-        evidence_log = "".join(pod_log(p_) for p_ in pods[job][-1:])
-        log = evidence_log + "".join(pod_log(p_) for j in jobs if j != job for p_ in pods[j][-1:])
-        log_file = out_dir / f"{job}-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
+        evidence_log = "".join(pod_log(p_, log_failed) for p_ in pods[job][-1:])
+        log = evidence_log + "".join(pod_log(p_, log_failed) for j in jobs if j != job for p_ in pods[j][-1:])
+        log_file = out_dir / f"{job}-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
         log_file.write_text(log)
+        result["log_file"] = log_file.name
+        if log_failed:
+            result["log_not_read"] = log_failed
         lines = [l for l in evidence_log.splitlines() if l.startswith("[RESULT] ")]
         pod_result = json.loads(lines[0][len("[RESULT] "):]) if len(lines) == 1 else {}
         shipped = {f.name: sha256(f) for f in files}
@@ -210,9 +250,12 @@ def main() -> None:
         result.setdefault("job_succeeded", False)
         result.setdefault("checks", {})
         result["passed"] = (result["job_succeeded"] is True and len(lines) == 1 and len(result["checks"]) >= 2
-                            and all(v is True for v in result["checks"].values()))
+                            and all(v is True for v in result["checks"].values())
+                            and "Failed" not in result.get("jobs", {}).values())
         result_file.write_text(json.dumps(result, indent=2) + "\n")
-        if os.environ.get("KEEP") != "1":
+        if log_failed:
+            print("[RUN] some logs could not be read; the objects are kept so that they can be read again", flush=True)
+        if os.environ.get("KEEP") != "1" and not log_failed:
             for kind, name in objects:
                 kubectl("delete", kind, name, "--ignore-not-found", "--wait=false", check=False)
             kubectl("delete", "configmap", a.configmap, "--ignore-not-found", check=False)

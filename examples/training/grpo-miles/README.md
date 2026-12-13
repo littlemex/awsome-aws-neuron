@@ -25,7 +25,7 @@ It is a smoke test: two rollouts of two prompts with two samples each and 64 res
 - The node group advertises the `aws.amazon.com/neuron` resource (Neuron device plugin); the Job requests one device and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint.
 - The pod downloads the model and the dataset, so it needs outbound access to the Hugging Face Hub.
 - With no Trainium node (outside a Capacity Block window, or after a Spot interruption) the pod stays `Pending` and `run.sh` ends as not passed at its timeout; look at `kubectl describe pod -l job-name=grpo-miles`.
-- The Job runs one privileged container (it raises its own memlock limit; see #23), so the namespace must admit privileged pods. It requests 10 CPUs and 110 GiB of memory, mounts a 32 GiB memory-backed `/dev/shm`, and uses up to 100 GiB of ephemeral storage. The verified trn2.3xlarge node had 11.9 CPUs, about 124 GiB of memory and about 179 GiB of ephemeral storage allocatable.
+- The container runtime gives containers an unlimited memlock limit, which the Neuron runtime needs to pin host memory. The Job checks the limit before anything else and stops when it is not unlimited; the container is not privileged. The verified node ran Amazon Linux 2023 with containerd 2.3, which gives one. The Job requests 10 CPUs and 110 GiB of memory, mounts a 32 GiB memory-backed `/dev/shm`, and uses up to 100 GiB of ephemeral storage. The verified trn2.3xlarge node had 11.9 CPUs, about 124 GiB of memory and about 179 GiB of ephemeral storage allocatable.
 
 ## Build the image
 
@@ -58,7 +58,7 @@ cd awsome-aws-neuron/examples/training/grpo-miles
 ./run.sh
 ```
 
-The result file holds the rollout ids, the gradient norm of every step, the time of every weight sync from the trainer into the engine, and the checks `all_rollouts_ran`, `gradient_nonzero`, `weights_synced_every_rollout` and `scripts_match_checkout`, then `"passed": true`.
+The result file holds the rollout ids, the gradient norm of every step, the time of every weight sync from the trainer into the engine, and the checks `all_rollouts_ran`, `gradient_nonzero`, `weights_synced_every_rollout`, `reward_logged_every_rollout` and `scripts_match_checkout`, then `"passed": true`.
 
 The engine compiles its graphs before it reports healthy, and the trainer compiles on its first step, so most of a 30-minute smoke run is compilation. The pod log ends with the rollout metrics, the time of each weight sync, and the last line. Example output; the numbers differ from run to run:
 

@@ -17,21 +17,21 @@ export RESULT_DIR=$HOME/awsome-aws-neuron-results
 examples/training/grpo-pytorch/run.sh
 ```
 
-`run.sh` exits 0 only when the run passed. It refuses to start when the example or this directory has uncommitted changes, so that the result names the code that ran; `ALLOW_DIRTY=1` runs anyway and records `tree_clean: false`. It also refuses when a Job of the manifest is still running. `RESULT_DIR` defaults to `~/awsome-aws-neuron-results`. Optional environment variables: `NAMESPACE`, and `KEEP=1` to keep the manifest's objects and the ConfigMap afterwards; otherwise every object of the manifest is deleted at the start and at the end, also when the run is interrupted.
+`run.sh` exits 0 only when the run passed. It refuses to start when the example or this directory has uncommitted changes, so that the result names the code that ran; `ALLOW_DIRTY=1` runs anyway and records `tree_clean: false`. It also refuses when a Job of the manifest is still running. `RESULT_DIR` defaults to `~/awsome-aws-neuron-results`. Optional environment variables: `NAMESPACE`, and `KEEP=1` to keep the manifest's objects and the ConfigMap afterwards; otherwise every object of the manifest is deleted at the start and at the end, also when the run is interrupted (Ctrl-C, SIGTERM or SIGHUP). Deletion at the start waits until the pods of an earlier run are gone. When a log cannot be read after three tries, the objects are kept so that the log can be read again with `kubectl logs`, and the result lists the container under `log_not_read`. A refused run removes the result file of an earlier run first. The wait ends early when another Job of the manifest fails.
 
 ## The result file
 
 | Field | Meaning |
 |---|---|
 | `example`, `commit`, `tree_clean` | The example directory, the checked-out commit, and whether the example's files and this directory had no uncommitted change |
-| `started`, `finished`, `job_succeeded` | When the Job ran, in UTC, and whether it reached the `Complete` condition |
-| `node`, `images`, `kubernetes` | Instance type and capacity type of the evidence pod's node (left out when the user cannot read nodes), the image digests of every pod of the manifest (a private ECR registry is shown as `<private-ecr>`), and the Kubernetes server version |
+| `started`, `finished`, `job_succeeded`, `jobs` | When the Job ran, in UTC, whether it reached the `Complete` condition, and the final condition of every Job of the manifest (`running` when it had none) |
+| `node`, `images`, `kubernetes` | Instance type and capacity type of the evidence pod's node (left out when the user cannot read nodes; a result pasted into a pull request needs `node.instance_type`), the image digests of every pod of the manifest (a private ECR registry is shown as `<private-ecr>`, and any other 12-digit number as `<account>`), and the Kubernetes server version |
 | `packages` | Versions of the packages that decide whether the run reproduces, as installed in the pod |
 | example-specific fields | For a training example: the device and the metrics of every step |
 | `checks` | The example's own checks (at least one), plus `scripts_match_checkout`: the SHA-256 that the pod computed for every script it was given equals the SHA-256 of that file in the checkout, which is listed in `scripts_sha256` |
-| `passed` | `job_succeeded`, exactly one `[RESULT]` line was found, and every check is the JSON value `true`. The pod's fields add to the result and cannot replace the ones measured on the host |
+| `passed` | `job_succeeded`, no Job of the manifest `Failed`, exactly one `[RESULT]` line was found, and every check is the JSON value `true`. The pod's fields add to the result and cannot replace the ones measured on the host |
 
-The result file holds no node name, IP address or account ID. The full log, with every container of every pod of the manifest, is written beside it as `<job>-<time>.log` and is not meant to be pasted.
+The result file holds no node name, IP address or account ID. The full log, with every container of every pod of the manifest, is written beside it as `<job>-<UTC time>.log`, named in `log_file`, and is not meant to be pasted.
 
 ## Add an example
 

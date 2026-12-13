@@ -31,7 +31,8 @@ def main() -> None:
               "checks": {"all_rollouts_ran": len(rollouts) == want,
                          "gradient_nonzero": bool(steps) and len(grad_norms) == len(steps)
                          and all(math.isfinite(g) and g > 0 for g in grad_norms),
-                         "weights_synced_every_rollout": len(syncs) >= want}}
+                         "weights_synced_every_rollout": len(syncs) >= want,
+                         "reward_logged_every_rollout": len(rewards) >= want}}
     with open(out, "w") as f:
         json.dump(result, f)
 
