@@ -10,35 +10,57 @@
 
 ## Test Plan
 
-<!-- Describe how you tested these changes -->
-
 **Environment:**
 
 - AWS Service:
 - Instance type:
 - Number of nodes:
 
+What to check:
+
 **Test commands:**
 
-```bash
+<!--
+One block that anyone can paste after changing only the export lines:
+clone, check out the tested commit, run every run.sh, clean up.
+See "Reproducible test results" in AGENTS.md.
+-->
 
+```bash
+export KUBE_CONTEXT=$(kubectl config current-context)
+export RESULT_DIR=$HOME/awsome-aws-neuron-results
+export PR_NUMBER=
+export TESTED_COMMIT=
+bash -euo pipefail <<'EOF_TEST'
+rm -rf awsome-aws-neuron-test
+git clone https://github.com/littlemex/awsome-aws-neuron.git awsome-aws-neuron-test
+cd awsome-aws-neuron-test
+git fetch origin "pull/$PR_NUMBER/head"
+git checkout "$TESTED_COMMIT"
+cd ..
+rm -rf awsome-aws-neuron-test
+EOF_TEST
 ```
 
 ## Test Results
 
 <!--
-REQUIRED for functional changes: paste evidence of an end-to-end run on a
-real AWS environment (job output, benchmark numbers, relevant logs).
+REQUIRED for functional changes: paste the result file that each run.sh
+wrote (<job>-result.json), verbatim, one json block per example. Do not
+paste the full log.
 
 For changes with no functional impact, replace this section's content with
 the single word: docs-only
 -->
 
+```json
+```
+
 ## Directory Structure
 
 <!-- If adding or updating an example, ensure it follows the expected layout below. -->
 
-```
+```text
 examples/
 └── <category>/                 # training, use-cases, or inference
     └── <name>/                 # e.g. nxd-training, trn-llm-finetune, vllm/<sample>
@@ -69,4 +91,4 @@ examples/
 - [ ] New test cases follow the [expected directory structure](#directory-structure).
 - [ ] The Status table in the root README is updated if this PR adds the first content under a top-level directory.
 - [ ] This PR does not add a model definition or operator implementation (see [docs/model-support-policy.md](https://github.com/littlemex/awsome-aws-neuron/blob/main/docs/model-support-policy.md)).
-- [ ] Test Results above contain e2e evidence from a real Trainium/Inferentia run (or this PR is marked `docs-only`).
+- [ ] Test Results above contain the result file of every changed example, from the commit in the Test Plan, with `"passed": true` (or this PR is marked `docs-only`).
