@@ -1,6 +1,6 @@
 # Shared tools for running the examples
 
-Every example's `run.sh` calls [`run_example.py`](./run_example.py), so every run leaves the same kind of evidence: a short result file that shows which commit ran, on what, and whether the example's own checks passed. This is the file a pull request pastes under `## Test Results` (see "Reproducible test results" in [AGENTS.md](../../AGENTS.md)).
+Every example's `run.sh` calls [`run_example.py`](./run_example.py), so every run leaves the same kind of evidence: a short result file that shows which commit ran, on what, and whether the example's own checks passed. This is the file a pull request pastes under `## Test Results` (see "Accountability" in [AGENTS.md](../../AGENTS.md)).
 
 | File | Runs on | Purpose |
 |---|---|---|

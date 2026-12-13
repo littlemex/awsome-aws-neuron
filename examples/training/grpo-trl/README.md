@@ -1,6 +1,6 @@
 # GRPO with Hugging Face TRL on AWS Trainium
 
-[TRL](https://github.com/huggingface/trl)'s `GRPOTrainer` on the native PyTorch `neuron` device of the Neuron SDK, with generation by `transformers` (`use_vllm=False`). Hugging Face Accelerate places the model on Trainium when `ACCELERATE_TORCH_DEVICE=neuron` is set, and `model_init_kwargs={"device_map": None}` keeps the whole model on that one NeuronCore; nothing else in TRL is changed.
+[TRL](https://github.com/huggingface/trl)'s `GRPOTrainer` on the native PyTorch `neuron` device of the Neuron SDK ([TorchNeuron](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/frameworks/torch/index.html), in public beta in Neuron SDK 2.34), with generation by `transformers` (`use_vllm=False`). Hugging Face Accelerate places the model on Trainium when `ACCELERATE_TORCH_DEVICE=neuron` is set, and `model_init_kwargs={"device_map": None}` keeps the whole model on that one NeuronCore; nothing else in TRL is changed.
 
 It is a smoke test, not a training recipe: the Job runs two steps of four completions of 32 tokens.
 
@@ -9,24 +9,29 @@ It is a smoke test, not a training recipe: the Job runs two steps of four comple
 | `grpo_trl.py` | Builds a TRL dataset from the parquet file and runs `GRPOTrainer`, optionally pushing its logged metrics to a Pushgateway |
 | `prepare_gsm8k.py` | Builds `{messages, label}` parquet files from [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) |
 | `requirements.txt` | TRL and its dependencies, pinned, installed on top of the Neuron PyTorch container |
+| `run.sh` | Runs the Job on the current `kubectl` context and writes the result file |
 | `kubernetes/grpo-trl-job.yaml` | A Job that installs the packages, prepares the data, downloads [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) (Apache-2.0) at a pinned revision, and runs the trainer |
 
 ## Prerequisites
 
 - An Amazon EKS cluster with a Trainium node group, for example from [`architectures/amazon-eks`](../../../architectures/amazon-eks/), and `kubectl` pointing at it.
+- The node group advertises the `aws.amazon.com/neuron` resource (Neuron device plugin); the Job requests one device and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint.
+- The pod downloads packages, the model and the dataset, so it needs outbound access to PyPI and the Hugging Face Hub.
+- With no Trainium node (outside a Capacity Block window, or after a Spot interruption) the pod stays `Pending` and `run.sh` ends as not passed at its timeout; look at `kubectl describe pod -l job-name=grpo-trl`.
 - Optional: [`observability/neuron-observer`](../../../observability/neuron-observer/) for the RL dashboard.
 
 ## Run on Amazon EKS
 
+`run.sh` creates the ConfigMap with the scripts, starts the Job on the current `kubectl` context, waits for it, and writes `grpo-trl-result.json` and the full pod log to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). Keep `RESULT_DIR` outside the checkout, so that a second run still starts from a clean tree.
+
 ```bash
-kubectl create configmap grpo-trl-scripts \
-  --from-file=grpo_trl.py --from-file=prepare_gsm8k.py --from-file=requirements.txt
-kubectl apply -f kubernetes/grpo-trl-job.yaml
-kubectl wait --for=condition=complete job/grpo-trl --timeout=60m
-kubectl logs job/grpo-trl | grep -E "^\[|'loss'"
+export RESULT_DIR=$HOME/awsome-aws-neuron-results
+git clone https://github.com/littlemex/awsome-aws-neuron.git
+cd awsome-aws-neuron/examples/training/grpo-trl
+./run.sh
 ```
 
-The log shows the device the trainer chose, one dictionary of metrics per step, and a final line:
+The result file ends with the example's checks, `device_is_neuron`, `all_steps_ran`, `gradient_nonzero`, `weights_moved` and `scripts_match_checkout`, and `"passed": true`. The pod log shows the device the trainer chose, one dictionary of metrics per step, and a final line:
 
 ```text
 [INFO] trainer device: neuron model device: neuron:0
@@ -44,15 +49,18 @@ The log shows the device the trainer chose, one dictionary of metrics per step, 
 | `--reward` | `gsm8k` | `gsm8k` (boxed answer equals the label) or `digits` (share of digit characters, a smoke-test reward that gives a non-zero advantage) |
 | `--push-url` | `$RL_PUSHGATEWAY_URL` | Pushgateway base URL; when set, every logged step is pushed as `rl_*` gauges |
 | `--run` | `$RL_RUN` or `grpo-trl` | Value of the `run` label of the pushed metrics |
+| `--out` | `/tmp/trl-out` | Trainer output directory |
+| `--result-file` | `$RL_RESULT_FILE` | When set, the device, the per-step metrics and the checks are written there as JSON; the Job sets it |
 
 To watch the run on the "RL (GRPO) on Trainium" dashboard of [`observability/neuron-observer`](../../../observability/neuron-observer/), start the Job with the Pushgateway's address:
 
 ```bash
-kubectl set env --local -f kubernetes/grpo-trl-job.yaml \
-  RL_PUSHGATEWAY_URL=http://pushgateway.in-cluster-monitoring.svc:9091 -o yaml | kubectl apply -f -
+RL_PUSHGATEWAY_URL=http://pushgateway.in-cluster-monitoring.svc:9091 ./run.sh
 ```
 
 ## Remove
+
+`run.sh` deletes the Job and the ConfigMap when it ends. With `KEEP=1 ./run.sh` it keeps them for inspection; remove them afterwards with:
 
 ```bash
 kubectl delete job grpo-trl
@@ -61,9 +69,10 @@ kubectl delete configmap grpo-trl-scripts
 
 ## Known limits
 
-- TRL loads a model given by path with `device_map="auto"` on any device other than the CPU. On a trn2.3xlarge that spreads the model over all four logical NeuronCores, and gradient clipping across them fails at execution (`aten::_foreach_mul_.Tensor`, or `aten::mul_.Tensor` with `foreach=False`). The script sets `device_map=None`, which keeps the model on one NeuronCore.
-- vLLM generation (`use_vllm=True`) is not used: TRL's vLLM integration expects a CUDA vLLM server or colocated engine.
+- TRL 1.20.0 loads a model given by path with `device_map="auto"` on any device other than the CPU or MPS ([`create_model_from_path`](https://github.com/huggingface/trl/blob/v1.20.0/trl/trainer/utils.py#L1445-L1446)). On a trn2.3xlarge that spreads the model over all four logical NeuronCores, and gradient clipping across them fails at execution (`aten::_foreach_mul_.Tensor`, or `aten::mul_.Tensor` with `foreach=False`). The script sets `device_map=None`, which keeps the model on one NeuronCore.
+- vLLM generation (`use_vllm=True`) was not tried in this example.
 - The first step compiles every graph and dominates a short run.
+- The GSM8K parquet files are downloaded from `openai/gsm8k` without a pinned revision. The container image is referenced by tag; the digest that ran is recorded under `images` in the result file. Tracked in #25.
 
 ## Verified environment
 

@@ -1,6 +1,6 @@
 # GRPO with miles on AWS Trainium
 
-[miles](https://github.com/radixark/miles) (Apache-2.0) is an RL framework that separates the trainer from the rollout engine. Its Trainium support runs a [TorchTitan](https://github.com/pytorch/torchtitan) trainer on the native PyTorch `neuron` device and an [SGLang](https://github.com/sgl-project/sglang) engine with the sglang-neuron plugin, and syncs the trainer's weights into the engine after every rollout. This example runs that whole loop on a single trn2.3xlarge, with miles' own Trainium launcher and Dockerfile used as published.
+[miles](https://github.com/radixark/miles) (Apache-2.0) is an RL framework that separates the trainer from the rollout engine. Its Trainium support runs a [TorchTitan](https://github.com/pytorch/torchtitan) trainer on the native PyTorch `neuron` device ([TorchNeuron](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/frameworks/torch/index.html), in public beta) and an [SGLang](https://github.com/sgl-project/sglang) engine with the sglang-neuron plugin, and syncs the trainer's weights into the engine after every rollout. This example runs that whole loop on a single trn2.3xlarge, with miles' own Trainium launcher and Dockerfile used as published.
 
 | Logical NeuronCores of the trn2.3xlarge | Used by |
 |---|---|
@@ -11,21 +11,27 @@ It is a smoke test: two rollouts of two prompts with two samples each and 64 res
 
 | File | Purpose |
 |---|---|
-| `run_qwen3_0p6b_trn2.py` | Sets the model ([Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B), Apache-2.0), the core split and a smoke recipe on top of miles' `scripts/trainium/torchtitan_launch.py`, which it imports unchanged |
+| `run_qwen3_0p6b_trn2.py` | Sets the model ([Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B), Apache-2.0), the core split and a smoke recipe on top of miles' `scripts/trainium/torchtitan_launch.py`: it sets that module's `ENGINE_TP_SIZE` and adds a `smoke` entry to its `_RECIPES` at import, and changes no file of miles |
 | `prepare_gsm8k.py` | Builds `{messages, label}` parquet files from [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT), the layout miles' math reward reads |
+| `miles_result.py` | Reads the trainer's log in the pod and writes the result of the run: rollouts, gradient norms and weight-sync times, with the checks |
+| `run.sh` | Runs the Job with the image from `MILES_NEURON_IMAGE` on the current `kubectl` context and writes the result file |
 | `kubernetes/grpo-miles-job.yaml` | A Job that prepares the model and data, starts the engine, waits for it to be healthy, and runs the trainer against it |
 
 ## Prerequisites
 
 - An Amazon EKS cluster with a Trainium node group, for example from [`architectures/amazon-eks`](../../../architectures/amazon-eks/), and `kubectl` pointing at it.
 - An Amazon ECR repository in the cluster's account and Region that the nodes can pull from, and a Linux x86_64 host with Docker and about 60 GB of free disk to build the image.
+- The node group advertises the `aws.amazon.com/neuron` resource (Neuron device plugin); the Job requests one device and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint.
+- The pod downloads the model and the dataset, so it needs outbound access to the Hugging Face Hub.
+- With no Trainium node (outside a Capacity Block window, or after a Spot interruption) the pod stays `Pending` and `run.sh` ends as not passed at its timeout; look at `kubectl describe pod -l job-name=grpo-miles`.
+- The Job runs one privileged container (it raises its own memlock limit; see #23), so the namespace must admit privileged pods. It requests 10 CPUs and 110 GiB of memory, mounts a 32 GiB memory-backed `/dev/shm`, and uses up to 100 GiB of ephemeral storage; a trn2.3xlarge has 128 GiB of memory.
 
 ## Build the image
 
 The image is built from miles' [`docker/Dockerfile.neuron`](https://github.com/radixark/miles/blob/daa739af0fe31a6f28aa5c503161f274d36e7d85/docker/Dockerfile.neuron) at a pinned commit. Its base is AWS's sglang-neuron container, which carries the Neuron SDK under the AWS Neuron software license; push the result to a private repository only.
 
 ```bash
-export AWS_REGION=ap-southeast-4
+export AWS_REGION=$(aws configure get region)
 export MILES_COMMIT=daa739af0fe31a6f28aa5c503161f274d36e7d85
 export ECR_REPO=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com/miles-neuron
 aws ecr create-repository --repository-name miles-neuron --region "$AWS_REGION" --image-scanning-configuration scanOnPush=true
@@ -35,18 +41,25 @@ docker build -t "$ECR_REPO:${MILES_COMMIT:0:8}" -f docker/Dockerfile.neuron \
 docker push "$ECR_REPO:${MILES_COMMIT:0:8}"
 ```
 
-The image is about 13 GB.
+The image is about 13 GB. The image of the verified runs below was built with BuildKit (`buildctl build --frontend dockerfile.v0`) from the same Git context, Dockerfile and build argument; the `docker build` command above has not yet been run as written (#28).
 
 ## Run on Amazon EKS
 
+With the image from the build above, `run.sh` creates the ConfigMap with the launcher, starts the Job on the current `kubectl` context, waits for it, and writes `grpo-miles-result.json` and the full pod log to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). Keep `RESULT_DIR` outside the checkout, so that a second run still starts from a clean tree.
+
 ```bash
-kubectl create configmap grpo-miles-launch --from-file=run_qwen3_0p6b_trn2.py --from-file=prepare_gsm8k.py
-sed "s#MILES_NEURON_IMAGE#$ECR_REPO:${MILES_COMMIT:0:8}#" kubernetes/grpo-miles-job.yaml | kubectl apply -f -
-kubectl wait --for=condition=complete job/grpo-miles --timeout=90m
-kubectl logs job/grpo-miles | grep -oE '^\[(OK|DONE|ERROR)\].*|rollout [0-9]+: .{0,120}|update_weights_time.{0,24}'
+export RESULT_DIR=$HOME/awsome-aws-neuron-results
+export AWS_REGION=$(aws configure get region)
+export MILES_COMMIT=daa739af0fe31a6f28aa5c503161f274d36e7d85
+export MILES_NEURON_IMAGE=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com/miles-neuron:${MILES_COMMIT:0:8}
+git clone https://github.com/littlemex/awsome-aws-neuron.git
+cd awsome-aws-neuron/examples/training/grpo-miles
+./run.sh
 ```
 
-The engine compiles its graphs before it reports healthy, and the trainer compiles on its first step, so most of a 30-minute smoke run is compilation. A run that worked ends with the rollout metrics, the time of each weight sync from the trainer into the engine, and the last line:
+The result file holds the rollout ids, the gradient norm of every step, the time of every weight sync from the trainer into the engine, and the checks `all_rollouts_ran`, `gradient_nonzero`, `weights_synced_every_rollout` and `scripts_match_checkout`, then `"passed": true`.
+
+The engine compiles its graphs before it reports healthy, and the trainer compiles on its first step, so most of a 30-minute smoke run is compilation. The pod log ends with the rollout metrics, the time of each weight sync, and the last line:
 
 ```text
 rollout 1: {'rollout/response_lengths': 64.0, 'rollout/rewards': 0.0, 'rollout/truncated': 1.0, ...
@@ -58,6 +71,8 @@ A reward of 0 is expected: 64 tokens are too few for a boxed answer. The run sho
 
 ## Remove
 
+`run.sh` deletes the Job and the ConfigMap when it ends. With `KEEP=1 ./run.sh` it keeps them for inspection; remove them afterwards with:
+
 ```bash
 kubectl delete job grpo-miles
 kubectl delete configmap grpo-miles-launch
@@ -65,9 +80,11 @@ kubectl delete configmap grpo-miles-launch
 
 ## Known limits
 
-- The sglang-neuron container exists for Neuron SDK 2.33.0 only, so this example runs on 2.33 while the other examples in this directory run on 2.34.
+- miles' Dockerfile at this commit builds on the sglang-neuron container for Neuron SDK 2.33.0, so this example runs on 2.33 while the other examples in this directory run on 2.34.
 - miles' Trainium path patches sglang-neuron's weight sync at build time with a patch that ships in the miles repository; this example does not add or change any patch.
 - One trn2.3xlarge: the trainer and the engine share one device, two logical cores each. Multi-node and trn2.48xlarge are not covered.
+- The GSM8K parquet files are downloaded from `openai/gsm8k`, and Qwen/Qwen3-0.6B by the launcher, without a pinned revision. Tracked in #25.
+- miles' GSM8K reward is 0 for every sample at 64 tokens, so the group-relative advantage is 0; the checks show that the backward pass, the optimizer step and the weight sync ran, not that a reward signal reached the weights. They are read from the trainer's log: `weights_synced_every_rollout` shows that miles logged a weight-update time for every rollout, not that the engine's weights were compared with the trainer's, and the result file does not record the device of the trainer or the engine. Tracked in #26.
 
 ## Verified environment
 

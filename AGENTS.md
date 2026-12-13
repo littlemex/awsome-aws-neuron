@@ -116,6 +116,7 @@ explanation of what is missing.
 | `examples/training/` | Framework-centric training examples (NxD Training, PyTorch/XLA, JAX, …) |
 | `examples/use-cases/` | Model- or application-specific examples built on top of the training/inference examples |
 | `examples/inference/` | Serving examples, organized by engine (vLLM Neuron plugin, NxD Inference, …) |
+| `examples/common/` | Shared tools that every example's `run.sh` uses to run the example and write its result file |
 | `micro-benchmarks/` | Low-level performance benchmarks (collectives, kernel-level measurements) on Trainium/Inferentia |
 | `validation/` | Environment and cluster health validation for Neuron nodes |
 | `observability/` | Monitoring stacks and metrics exporters for Neuron device metrics |
@@ -144,7 +145,8 @@ Placement rules for new content:
 - Every example is **self-contained**: its own README (prerequisites,
   copy-pasteable run instructions, known issues, verified-environment
   table), pinned dependency versions (no `latest` tags, image digests over
-  tags where available), and everything needed to run it. See
+  tags where available), and everything needed to run it apart from the
+  shared runner in `examples/common/`. See
   "Contributions format" in CONTRIBUTING.md.
 
 ## 3. Development Workflow
