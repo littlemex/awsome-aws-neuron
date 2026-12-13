@@ -8,6 +8,8 @@ The Prometheus and Grafana install is not copied here. It is used as published u
 |---|---|
 | `observer-values.yaml` | Helm values that enable the Observer and turn off its PodMonitor and dashboard ConfigMaps, which need the Prometheus Operator CRDs and a Grafana sidecar that the in-cluster install does not have |
 | `observer-service.yaml` | A headless Service in front of the Observer pods, labelled so that the in-cluster Prometheus discovers it |
+| `dashboards/rl-grpo.json` | The "RL (GRPO) on Trainium" dashboard: the `rl_*` step metrics that the GRPO examples under [`examples/training`](../../examples/training/) push to the Pushgateway, above NeuronCore utilization and device memory |
+| `dashboards/gen_rl_dashboard.py` | Writes `dashboards/rl-grpo.json`; edit this and run it instead of editing the JSON |
 
 ## Prerequisites
 
@@ -46,7 +48,8 @@ python3 "$MONITORING_DIR/install.py" apply --context "$KUBE_CONTEXT" --owner "$O
   --namespace in-cluster-monitoring --scrape-namespace neuron-observer --node-selector role=system \
   --dashboard "$DASHBOARDS/neuron-cluster-overview.json" \
   --dashboard "$DASHBOARDS/neuron-device-health.json" \
-  --dashboard "$DASHBOARDS/neuron-node-diagnostics.json"
+  --dashboard "$DASHBOARDS/neuron-node-diagnostics.json" \
+  --dashboard dashboards/rl-grpo.json
 python3 "$MONITORING_DIR/install.py" check --context "$KUBE_CONTEXT" --namespace in-cluster-monitoring
 ```
 
@@ -59,7 +62,7 @@ python3 "$MONITORING_DIR/install.py" check --context "$KUBE_CONTEXT" --namespace
 kubectl --context "$KUBE_CONTEXT" -n in-cluster-monitoring port-forward service/grafana 3000:80
 ```
 
-Open `http://localhost:3000/`, sign in as `admin`, and open "Neuron Cluster Overview", "Neuron Device Health" or "Neuron Node Diagnostics". The dashboards' "Scrape Job" variable shows `labelled-services`, the job name of the in-cluster Prometheus.
+Open `http://localhost:3000/`, sign in as `admin`, and open "Neuron Cluster Overview", "Neuron Device Health", "Neuron Node Diagnostics", or "RL (GRPO) on Trainium" while a GRPO example runs. The dashboards' "Scrape Job" variable shows `labelled-services`, the job name of the in-cluster Prometheus.
 
 ## Remove
 

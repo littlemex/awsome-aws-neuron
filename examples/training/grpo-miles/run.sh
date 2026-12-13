@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Runs this example on the current kubectl context and writes grpo-miles-result.json; see ../../common/run_example.py.
+#   MILES_NEURON_IMAGE=<image built as the README describes> ./run.sh
+#   KUBE_CONTEXT, NAMESPACE, RESULT_DIR and KEEP=1 are optional
+set -euo pipefail
+cd "$(dirname "$0")"
+exec python3 ../../common/run_example.py --job-file kubernetes/grpo-miles-job.yaml --configmap grpo-miles-launch \
+  --file run_qwen3_0p6b_trn2.py --file prepare_gsm8k.py --file miles_result.py \
+  --placeholder MILES_NEURON_IMAGE --timeout 5400

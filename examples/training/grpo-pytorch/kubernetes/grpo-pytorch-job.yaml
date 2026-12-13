@@ -1,5 +1,5 @@
 # GRPO smoke run of examples/training/grpo-pytorch on one Trainium device. The scripts come from the ConfigMap
-# grpo-pytorch-scripts (see the README); the model and data are downloaded into the pod's scratch volume.
+# grpo-pytorch-scripts, which run.sh creates; the model and data are downloaded into the pod's scratch volume.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -29,6 +29,8 @@ spec:
               value: grpo-pytorch
             - name: RL_PUSHGATEWAY_URL
               value: ""
+            - name: RL_RESULT_FILE
+              value: /work/result.json
           command: ["bash", "-c"]
           args:
             - |
@@ -39,6 +41,7 @@ spec:
               python3 /opt/grpo/prepare_gsm8k.py --out-dir /work/gsm8k
               python3 -c 'from huggingface_hub import snapshot_download; snapshot_download("Qwen/Qwen3-0.6B", revision="$(MODEL_REVISION)", local_dir="/work/model")'
               python3 /opt/grpo/grpo_pytorch.py --model /work/model --data /work/gsm8k/train.parquet --steps 2 --group 4 --reward digits
+              python3 /opt/grpo/result_line.py /work/result.json /opt/grpo
           resources:
             limits:
               aws.amazon.com/neuron: 1

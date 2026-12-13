@@ -6,6 +6,8 @@ With --push-url (or RL_PUSHGATEWAY_URL), every logged step is pushed to a Pushga
 """
 
 import argparse
+import json
+import math
 import os
 import re
 import urllib.request
@@ -19,6 +21,17 @@ from trl import GRPOConfig, GRPOTrainer
 # TRL log keys shown on the RL dashboard, under the names the other examples use.
 PUSHED = {"reward": "reward_mean", "loss": "loss", "grad_norm": "grad_norm", "kl": "kl",
           "completions/mean_length": "completion_length"}
+
+
+class RecordSteps(TrainerCallback):
+    """Keeps every logged training step for the result file."""
+
+    def __init__(self):
+        self.steps = []
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if logs and "grad_norm" in logs:
+            self.steps.append({"step": state.global_step, **{k: logs[k] for k in ("loss", "grad_norm", "reward") if k in logs}})
 
 
 class PushMetrics(TrainerCallback):
@@ -59,6 +72,8 @@ def main() -> None:
     p.add_argument("--group", type=int, default=2, help="generations per prompt")
     p.add_argument("--push-url", default=os.environ.get("RL_PUSHGATEWAY_URL", ""))
     p.add_argument("--run", default=os.environ.get("RL_RUN", "grpo-trl"))
+    p.add_argument("--result-file", default=os.environ.get("RL_RESULT_FILE", ""),
+                   help="when set, the device, the per-step metrics and the pass checks are written there as JSON")
     a = p.parse_args()
 
     df = pd.read_parquet(a.data).head(8)
@@ -69,11 +84,23 @@ def main() -> None:
                      max_completion_length=32, learning_rate=1e-6, logging_steps=1, report_to=[],
                      bf16=True, use_vllm=False, save_strategy="no", dataloader_num_workers=0,
                      model_init_kwargs={"device_map": None})
-    callbacks = [PushMetrics(a.push_url, a.run)] if a.push_url else []
+    record = RecordSteps()
+    callbacks = [record] + ([PushMetrics(a.push_url, a.run)] if a.push_url else [])
     trainer = GRPOTrainer(model=a.model, reward_funcs=digits_reward if a.reward == "digits" else boxed_reward, args=cfg, train_dataset=ds, callbacks=callbacks)
     print("[INFO] trainer device:", trainer.accelerator.device, "model device:", next(trainer.model.parameters()).device,
           flush=True)
+    before = next(trainer.model.parameters()).detach().float().cpu().clone()
     trainer.train()
+    moved = (next(trainer.model.parameters()).detach().float().cpu() - before).abs().max().item()
+    if a.result_file:
+        device = str(next(trainer.model.parameters()).device)
+        checks = {"device_is_neuron": device.startswith("neuron"),
+                  "all_steps_ran": len(record.steps) == a.steps,
+                  "gradient_nonzero": all(math.isfinite(float(s["grad_norm"])) and float(s["grad_norm"]) > 0
+                                          for s in record.steps),
+                  "weights_moved": moved > 0}
+        with open(a.result_file, "w") as f:
+            json.dump({"device": device, "steps": record.steps, "max_param_change": moved, "checks": checks}, f)
     print("[DONE] TRL GRPOTrainer finished", a.steps, "steps on", next(trainer.model.parameters()).device)
 
 
