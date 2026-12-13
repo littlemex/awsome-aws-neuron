@@ -60,15 +60,15 @@ cd awsome-aws-neuron/examples/training/grpo-miles
 
 The result file holds the rollout ids, the gradient norm of every step, the time of every weight sync from the trainer into the engine, and the checks `all_rollouts_ran`, `gradient_nonzero`, `weights_synced_every_rollout` and `scripts_match_checkout`, then `"passed": true`.
 
-The engine compiles its graphs before it reports healthy, and the trainer compiles on its first step, so most of a 30-minute smoke run is compilation. The pod log ends with the rollout metrics, the time of each weight sync, and the last line:
+The engine compiles its graphs before it reports healthy, and the trainer compiles on its first step, so most of a 30-minute smoke run is compilation. The pod log ends with the rollout metrics, the time of each weight sync, and the last line. Example output; the numbers differ from run to run:
 
 ```text
-rollout 1: {'rollout/response_lengths': 64.0, 'rollout/rewards': 0.0, 'rollout/truncated': 1.0, ...
-update_weights_time': 1.552328109741211
+rollout 1: {'rollout/response_lengths': 64.0, 'rollout/rewards': -2.384185791015625e-07, 'rollout/truncated': 1.0, ...
+update_weights_time': 1.9337739944458008
 [DONE] miles GRPO finished 2 rollouts
 ```
 
-The launcher replaces miles' GSM8K reward with `digits_reward.py`. At 64 tokens a 0.6B model almost never writes a boxed answer, so the GSM8K reward is 0 for every sample, the group-relative advantage is 0, and the policy gradient is exactly 0 (`train/grad_norm` 0.0). The share of digit characters differs between the samples of a group, so the gradient is not zero and the weights move. The run shows that rollout, training and weight sync complete, not that the policy improves.
+The launcher replaces miles' GSM8K reward with `digits_reward.py`. At 64 tokens a 0.6B model almost never writes a boxed answer, so the GSM8K reward is 0 for every sample, the group-relative advantage is 0, and the policy gradient is exactly 0 (`train/grad_norm` 0.0). The share of digit characters differs between the samples of a group, so the gradient is not zero and the weights move. `rollout/rewards`, and the `rewards` field of the result file that copies it, is miles' reward after the normalization within each group, so it averages to about 0; the raw reward is `rollout/raw_reward_filtered` in the log, about 0.05. The run shows that rollout, training and weight sync complete, not that the policy improves.
 
 ## Remove
 
@@ -91,5 +91,4 @@ kubectl delete configmap grpo-miles-launch
 
 | Date | Neuron SDK | Instance | Orchestrator | Image | Result | Verified in |
 |---|---|---|---|---|---|---|
-| 2026-12-12 | 2.33.0 | trn2.3xlarge, 1 device, Spot | Amazon EKS 1.36 | miles `daa739af`, `docker/Dockerfile.neuron` | 2 rollouts, weight sync 1.55 s | #3 |
-| 2026-12-12 | 2.33.0 | trn2.3xlarge, 1 device, Capacity Block | Amazon EKS 1.36 | miles `daa739af`, `docker/Dockerfile.neuron` | 2 rollouts, weight sync 20.87 s on the first and 1.50 s on the second | #3 |
+| 2026-12-14 | 2.33.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | miles `daa739af`, `docker/Dockerfile.neuron` (`sha256:d3fe6dde4cf4…`) | 2 rollouts, grad norm 12.23 and 11.39, weight sync 20.90 s on the first and 1.93 s on the second, 29 minutes | #3 |

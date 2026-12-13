@@ -31,7 +31,7 @@ cd awsome-aws-neuron/examples/training/grpo-trl
 ./run.sh
 ```
 
-The result file ends with the example's checks, `device_is_neuron`, `all_steps_ran`, `gradient_nonzero`, `weights_moved` and `scripts_match_checkout`, and `"passed": true`. The pod log shows the device the trainer chose, one dictionary of metrics per step, and a final line:
+The result file ends with the example's checks, `device_is_neuron`, `all_steps_ran`, `gradient_nonzero`, `weights_moved` and `scripts_match_checkout`, and `"passed": true`. The pod log shows the device the trainer chose, one dictionary of metrics per step, and a final line. Example output; the numbers differ from run to run:
 
 ```text
 [INFO] trainer device: neuron model device: neuron:0
@@ -78,4 +78,4 @@ kubectl delete configmap grpo-trl-scripts
 
 | Date | Neuron SDK | Instance | Orchestrator | Container | Result | Verified in |
 |---|---|---|---|---|---|---|
-| 2026-12-13 | 2.34.0 | trn2.3xlarge, 1 device, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` | 2 steps with transformers' default optimizer (`adamw_torch_fused`), grad norm 22.5 and 22.87 | #3 |
+| 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps with transformers' default optimizer (`adamw_torch_fused`), grad norm 22.50 and 22.87, weights updated, 5 minutes | #3 |

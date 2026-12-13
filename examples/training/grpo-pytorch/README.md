@@ -47,11 +47,11 @@ The result file ends with the example's checks:
   "passed": true
 ```
 
-The pod log shows one line per step:
+The pod log shows one line per step. Example output; the numbers differ from run to run:
 
 ```text
-[step 0] reward_mean=0.158 loss=-0.06482 grad_norm=50.2500 max_param_change=1.907e-06 gen=709.3s train=71.9s sample='...'
-[step 1] reward_mean=0.041 loss=0.02464 grad_norm=19.5000 max_param_change=1.907e-06 gen=31.9s train=27.6s sample='...'
+[step 0] reward_mean=0.115 loss=-0.14809 grad_norm=55.0000 max_param_change=1.907e-06 gen=709.8s train=71.8s sample='...'
+[step 1] reward_mean=0.042 loss=0.06055 grad_norm=20.6250 max_param_change=1.907e-06 gen=32.0s train=27.6s sample='...'
 [DONE] native GRPO ran generate + backward + optimizer step on device neuron
 ```
 
@@ -99,5 +99,4 @@ kubectl delete configmap grpo-pytorch-scripts
 
 | Date | Neuron SDK | Instance | Orchestrator | Container | Result | Verified in |
 |---|---|---|---|---|---|---|
-| 2026-12-12 | 2.34.0 | trn2.3xlarge, 1 device, Spot | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` | 2 steps, grad norm 42.75 and 21.63, weights updated | #3 |
-| 2026-12-12 | 2.34.0 | trn2.3xlarge, 1 device, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` | 2 steps, grad norm 31.25 and 19.75, weights updated | #3 |
+| 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps, grad norm 55.0 and 20.63, weights updated, 15 minutes | #3 |
