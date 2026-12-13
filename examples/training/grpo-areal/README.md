@@ -87,7 +87,7 @@ kubectl delete configmap grpo-areal-scripts
 - The weight update can be requested before the trainer has finished writing the checkpoint. The server then answers 400 ("No .safetensors files found") and AReaL's retry succeeds on a later attempt.
 - AReaL declares Python below 3.13; the Neuron containers use Python 3.14, so `setup.sh` installs AReaL with `--ignore-requires-python`.
 - The recipe file is AReaL's `gsm8k_grpo_cpu.yaml`, which has the small-batch settings; the device comes from the platform, and `setup.sh` stops when the trainer's platform is not `neuron`.
-- The checks show that new weights were copied into the served model, not that the next generation used them; that comparison is tracked in #FOLLOWUP.
+- The checks show that new weights were copied into the served model, not that the next generation used them; that comparison is tracked in #31.
 - One trn2.3xlarge and one NeuronCore per side. Tensor parallelism, multi-node and trn2.48xlarge are not covered.
 
 ## Verified environment

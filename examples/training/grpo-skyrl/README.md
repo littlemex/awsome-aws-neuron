@@ -85,7 +85,7 @@ kubectl delete configmap grpo-skyrl-scripts
 - vLLM Neuron rejects requests that ask for log probabilities, so the recipe sets `generator.sampling_params.logprobs=null` and turns evaluation off (`trainer.eval_interval=-1`), because the evaluation sampling parameters ask for them.
 - SkyRL declares a Python range that excludes 3.14; `setup.sh` installs it with `--ignore-requires-python`. The trainer installs vLLM 0.33.0 without dependencies only for its config and weight-transfer types. It also installs `vllm-router`, because SkyRL's HTTP inference client imports it even when it talks to an external server.
 - The trainer starts a single-node Ray cluster with `--num-gpus=1`, because SkyRL places its policy worker on a Ray `GPU` resource. The resource is only a placement token; the worker runs on the NeuronCore the container was given.
-- The checks show that new weights were copied into the served model, not that the next generation used them; that comparison is tracked in #FOLLOWUP.
+- The checks show that new weights were copied into the served model, not that the next generation used them; that comparison is tracked in #31.
 - One trn2.3xlarge and one NeuronCore per side. Tensor parallelism, multi-node and trn2.48xlarge are not covered.
 
 ## Verified environment

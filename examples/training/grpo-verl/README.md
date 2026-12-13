@@ -90,7 +90,7 @@ kubectl delete configmap grpo-verl-scripts
 - verl's dataloader workers lose the dataset on Python 3.14, so the recipe sets `data.dataloader_num_workers=0` ([#14](https://github.com/littlemex/awsome-aws-neuron/issues/14)).
 - verl declares a Python range that excludes 3.14, so `setup.sh` installs it with `--ignore-requires-python`. The trainer installs vLLM 0.33.0 and transformers 5.18.0 without dependencies, only for the vLLM config types verl imports; the Neuron PyTorch image has no vLLM. `launch.py` works around Hydra 1.3 on Python 3.14 ([#15](https://github.com/littlemex/awsome-aws-neuron/issues/15)).
 - verl's platform is process-wide, so both pods use the Neuron platform. A trainer on one accelerator family and a rollout on another is not covered.
-- The checks show that new weights were copied into the served model, not that the next generation used them; that comparison is tracked in #FOLLOWUP.
+- The checks show that new weights were copied into the served model, not that the next generation used them; that comparison is tracked in #31.
 - One NeuronCore per side. Tensor parallelism, multi-node and trn2.48xlarge are not covered.
 
 ## Verified environment
