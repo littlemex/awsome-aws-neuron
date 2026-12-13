@@ -1,0 +1,74 @@
+name: "Bug Report"
+description: Report a bug to help us improve.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        #### Before submitting a bug report, please make sure you have searched [existing issues](https://github.com/littlemex/awsome-aws-neuron/issues).
+
+
+        **IMPORTANT:** Please redact any access keys, secret keys, session tokens,
+        AWS account IDs, Capacity Reservation IDs, or other sensitive information
+        from your bug report and log output.
+  - type: checkboxes
+    id: prerequisites
+    attributes:
+      label: Prerequisites
+      options:
+        - label: I have searched existing issues to make sure this bug has not already been reported.
+          required: true
+        - label: I have verified the issue against the latest `main` branch.
+          required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: >
+        Provide details about your environment. Fill in the relevant fields below.
+      value: |
+        - AWS Service: [e.g., Amazon EKS / SageMaker HyperPod (Slurm or EKS) / AWS PCS / AWS ParallelCluster]
+        - Instance type: [e.g., trn2.48xlarge, trn1.32xlarge, inf2.xlarge]
+        - Number of nodes: [e.g., 4]
+        - OS / AMI / DLC: [e.g., Deep Learning AMI Neuron (Ubuntu 22.04), Neuron DLC tag]
+        - Neuron SDK version: [e.g., 2.27.0]
+        - Neuron driver (aws-neuronx-dkms) version: [e.g., 2.21.63.0]
+        - Framework: [e.g., NxD Training, NxD Inference, PyTorch/XLA 2.5, JAX]
+        - EFA installer version (if multi-node): [e.g., 1.37.0]
+        - Container image (if applicable): [digest or tag, e.g., public.ecr.aws/neuron/pytorch-training-neuronx:...@sha256:...]
+        - Orchestrator (if applicable): [e.g., Slurm 23.11, Kubernetes 1.31]
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: Describe the bug. Include what you expected to happen and what actually happened.
+      placeholder: |
+        **Expected behavior:**
+
+        **Actual behavior:**
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Provide the steps to reproduce the bug.
+      placeholder: |
+        1. Run script ...
+        2. With configuration ...
+        3. See error ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Log Output
+      description: >
+        Paste any relevant log output here. This will be automatically formatted as code.
+        **Remember to redact sensitive information.**
+      render: shell
+    validations:
+      required: false

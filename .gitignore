@@ -1,0 +1,150 @@
+.env.unversioned
+*.ipynb
+*.out
+*.err
+*.log
+*.pem
+inventory/packer-provisioner-ansible*
+
+# vscode: retain launch.json for sample invocation
+.vscode/*
+!.vscode/launch.json
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# MS-Office temporary files
+~$*
+
+# OSX specific
+.DS_Store
+
+# VIM temporary files
+.*.sw[po]
+*.sw[po]
+
+# Python distribution / packaging
+MANIFEST
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# PyInstaller
+#  Usually these files are written by a python script from a template
+#  before PyInstaller builds the exe, so as to inject date/other infos into it.
+*.manifest
+*.spec
+
+# Installer logs
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Unit test / coverage reports
+htmlcov/
+.tox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+.hypothesis/
+.pytest_cache/
+
+# Translations
+*.mo
+*.pot
+
+# pyenv
+.python-version
+
+# SageMath parsed files
+*.sage.py
+
+# Sphinx documentation
+docs/_build/
+
+# mkdocs documentation
+/site
+
+# Database
+*.db
+*.rdb
+
+# PyBuilder
+target/
+
+# Mypy cache
+.mypy_cache/
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# User-specific environment variables (keep .example files)
+**/env_vars
+!**/env_vars.example
+
+# IDE
+.c9/
+.idea/
+.spyproject
+.spyderproject
+.ropeproject
+.vscode
+
+# pytorch, tensorflow, tensorboard, jupyter
+*.pt
+*.pt[ch]
+*.ckpt
+*.ckpt.*
+*.h5
+*.tfevents.*
+*.venv*
+.ipynb_checkpoints
+
+# Neuron SDK
+log-neuron-cc.txt
+all_metrics.csv
+neuronxcc-*/
+*.neff
+*.pb
+
+# WanDb temp files or offline artifacts
+wandb/
+
+# Enroot container image
+*.sqsh
+
+*.csv
+submitted_jobs*.txt
+topo_sorted_hostnames.txt
+.testenv
+*.patch
+
+# Kiro IDE
+.kiro/
