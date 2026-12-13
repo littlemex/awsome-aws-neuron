@@ -16,6 +16,7 @@ It is a smoke test: two training steps of two prompts with four samples each and
 | `constraints-rollout.txt`, `constraints-trainer.txt` | The versions of every package `setup.sh` installs, from the verified run, used as pip constraints |
 | `patches/verl-neuron.patch` | The Neuron changes to verl (see below) |
 | `trainer.sh`, `rollout.sh` | The two pods' entry points |
+| `gsm8k_reward.py` | verl's GSM8K score with the answer taken as the last number of the response (verl's flexible method); the default strict method needs a `####` marker that the model rarely writes |
 | `launch.py` | Starts `verl.trainer.main_ppo` with a Python 3.14 workaround for Hydra 1.3's argparse use |
 | `verl_result.py` | Reads the trainer's log, which Ray fills with the rollout server's log too, and writes the result file |
 | `kubernetes/grpo-verl.yaml` | The headless Service for the Ray head and the two Jobs |

@@ -50,7 +50,7 @@ python3 /opt/grpo/launch.py \
   actor_rollout_ref.rollout.load_format=auto \
   +actor_rollout_ref.rollout.engine_kwargs.vllm.worker_extension_cls=verl.workers.rollout.vllm.utils.neuron_worker_extension.NeuronWorkerExtension \
   actor_rollout_ref.rollout.checkpoint_engine.backend=ray_host \
-  reward.reward_manager.name=dapo trainer.logger='["console"]' trainer.project_name=neuron trainer.experiment_name=verl-neuron \
+  reward.reward_manager.name=dapo reward.custom_reward_function.path=/opt/grpo/gsm8k_reward.py reward.custom_reward_function.name=compute_score trainer.logger='["console"]' trainer.project_name=neuron trainer.experiment_name=verl-neuron \
   trainer.val_before_train=False trainer.test_freq=-1 trainer.save_freq=-1 trainer.resume_mode=disable \
   trainer.nnodes=1 trainer.n_gpus_per_node=1 trainer.total_epochs=1 trainer.total_training_steps=2 \
   +ray_kwargs.ray_init.address=auto \

@@ -5,6 +5,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 exec python3 ../../common/run_example.py --job-file kubernetes/grpo-verl.yaml --job grpo-verl-trainer --configmap grpo-verl-scripts \
-  --file setup.sh --file rollout.sh --file trainer.sh --file launch.py --file verl_result.py --file constraints-rollout.txt --file constraints-trainer.txt \
+  --file setup.sh --file rollout.sh --file trainer.sh --file launch.py --file gsm8k_reward.py --file verl_result.py --file constraints-rollout.txt --file constraints-trainer.txt \
   --file patches/verl-neuron.patch \
   --timeout 5700
