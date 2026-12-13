@@ -5,7 +5,8 @@ trap 'touch /work/trainer.done' EXIT
 bash /opt/grpo/setup.sh trainer || exit 1
 # The rollout runs on core 0 (see rollout.sh). If the plugin gave core 0 to this
 # container, use the core it gave the rollout container instead.
-until [ -f /work/rollout.cores ]; do sleep 5; done
+rollout_alive() { [ ! -f /work/rollout.exited ] || { echo "[TRAINER] the rollout container exited"; exit 1; }; }
+until [ -f /work/rollout.cores ]; do rollout_alive; sleep 5; done
 rollout_core=$(cat /work/rollout.cores)
 if [ "${NEURON_RT_VISIBLE_CORES%%[-,]*}" = 0 ]; then
   export NEURON_RT_VISIBLE_CORES=${rollout_core}
@@ -14,7 +15,7 @@ elif [ "${rollout_core%%[-,]*}" != 0 ]; then
 fi
 echo "[TRAINER] NeuronCore ${NEURON_RT_VISIBLE_CORES}, rollout on core 0"
 python3 /opt/grpo/prepare_gsm8k.py || exit 1
-until [ -f /work/model.ready ] && curl -sf localhost:8001/health >/dev/null; do sleep 15; done
+until [ -f /work/model.ready ] && curl -sf localhost:8001/health >/dev/null; do rollout_alive; sleep 15; done
 echo "[TRAINER] rollout server is up"
 cd /opt/SkyRL
 ray start --head --num-gpus=1 --disable-usage-stats >/dev/null

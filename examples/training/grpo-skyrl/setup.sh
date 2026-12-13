@@ -24,6 +24,15 @@ if [ "$1" = trainer ]; then
   pip install --quiet -c /tmp/constraints.txt vllm-router==0.1.14
   python3 -c 'import skyrl.train.entrypoints.main_base, skyrl.backends.skyrl_train.workers.fsdp.fsdp_worker, skyrl.backends.skyrl_train.inference_servers.setup'
 fi
-python3 -c "from skyrl.backends.skyrl_train.utils.device import device_type; print(\"[SETUP] SkyRL device:\", device_type())"
+python3 - "$1" <<'PY'
+import sys
+
+from skyrl.backends.skyrl_train.utils.device import device_type
+
+print("[SETUP] SkyRL device:", device_type())
+# Without a Neuron device SkyRL falls back to another device type and would not train on Trainium.
+if sys.argv[1] == "trainer" and device_type() != "neuron":
+    sys.exit("[SETUP] the trainer has no Neuron device")
+PY
 # The installed packages, for pinning them later.
 pip freeze | sed "s/^/[FREEZE $1] /"

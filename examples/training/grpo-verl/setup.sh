@@ -21,6 +21,8 @@ if [ "$1" = trainer ]; then
   # The trainer imports vLLM's config types; the Neuron PyTorch image has no vLLM.
   pip install --quiet --no-deps vllm==0.33.0 transformers==5.18.0
   python3 -c 'import verl.workers.rollout.vllm.vllm_async_server, verl.workers.engine_workers'
+  # Without a Neuron device verl's Neuron platform turns into no-ops and the actor would run on the host.
+  python3 -c 'from verl.plugin.platform.platform_neuron import PlatformNeuron as P; assert P().is_available() and P().device_count() > 0, "no Neuron device"'
 else
   python3 -c 'import verl.workers.rollout.vllm.utils.neuron_worker_extension'
 fi

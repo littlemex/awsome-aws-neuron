@@ -30,6 +30,15 @@ PY
 pip install --quiet -c /tmp/constraints.txt -r /tmp/areal-requirements.txt
 # AReaL declares Python < 3.13; the Neuron containers use Python 3.14.
 pip install --quiet --no-deps --ignore-requires-python -e .
-python3 -c 'import areal.infra.platforms as p; print("[SETUP] AReaL platform:", p.current_platform.device_type)'
+python3 - "$1" <<'PY'
+import sys
+
+import areal.infra.platforms as p
+
+print("[SETUP] AReaL platform:", p.current_platform.device_type)
+# Without a Neuron device AReaL falls back to its CPU platform and would train on the host.
+if sys.argv[1] == "trainer" and p.current_platform.device_type != "neuron":
+    sys.exit("[SETUP] the trainer has no Neuron device")
+PY
 # The installed packages, for pinning them later.
 pip freeze | sed "s/^/[FREEZE $1] /"

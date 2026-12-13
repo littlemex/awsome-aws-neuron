@@ -5,7 +5,8 @@ trap 'touch /work/trainer.done' EXIT
 bash /opt/grpo/setup.sh trainer || exit 1
 # The rollout runs on core 0 (see rollout.sh). If the plugin gave core 0 to this
 # container, use the core it gave the rollout container instead.
-until [ -f /work/rollout.cores ]; do sleep 5; done
+rollout_alive() { [ ! -f /work/rollout.exited ] || { echo "[TRAINER] the rollout container exited"; exit 1; }; }
+until [ -f /work/rollout.cores ]; do rollout_alive; sleep 5; done
 rollout_core=$(cat /work/rollout.cores)
 if [ "${NEURON_RT_VISIBLE_CORES%%[-,]*}" = 0 ]; then
   export NEURON_RT_VISIBLE_CORES=${rollout_core}
@@ -13,7 +14,7 @@ elif [ "${rollout_core%%[-,]*}" != 0 ]; then
   echo "[TRAINER] warning: the rollout runs on core 0, outside this pod's cores (${NEURON_RT_VISIBLE_CORES}, ${rollout_core}); it fails if another workload uses core 0"
 fi
 echo "[TRAINER] NeuronCore ${NEURON_RT_VISIBLE_CORES}, rollout on core 0"
-until [ -f /work/model.ready ] && curl -sf localhost:8000/health >/dev/null; do sleep 15; done
+until [ -f /work/model.ready ] && curl -sf localhost:8000/health >/dev/null; do rollout_alive; sleep 15; done
 echo "[TRAINER] rollout server is up"
 cd /opt/AReaL
 AREAL_SPMD_MODE=1 AREAL_LLM_SERVER_ADDRS=localhost:8000 torchrun --nnodes 1 --nproc-per-node 1 \

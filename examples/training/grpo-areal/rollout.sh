@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Rollout container: AReaL's vLLM server on vLLM Neuron, stopped when the trainer finishes.
 set -euo pipefail
+# Tell the trainer container when this side stops, so that it does not wait for a server that is gone.
+trap 'touch /work/rollout.exited' EXIT
 # Record the core the device plugin gave this container before anything else (see below).
 echo "${NEURON_RT_VISIBLE_CORES}" > /work/rollout.cores
 bash /opt/grpo/setup.sh rollout

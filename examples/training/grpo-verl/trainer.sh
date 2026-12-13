@@ -3,9 +3,14 @@
 # FSDP2 actor on the neuron device.
 set -uo pipefail
 bash /opt/grpo/setup.sh trainer || exit 1
-until ray status --address="${RAY_HEAD}:6379" 2>/dev/null | grep -q rollout_node; do sleep 15; done
+for i in $(seq 1 120); do
+  ray status --address="${RAY_HEAD}:6379" 2>/dev/null | grep -q rollout_node && break
+  [ "$i" = 120 ] && { echo "[TRAINER] the rollout pod did not start a Ray head within 30 minutes"; exit 1; }
+  sleep 15
+done
 rollout_core=$(ray status --address="${RAY_HEAD}:6379" | grep -oE 'rollout_core_[0-9]+' | head -1)
 rollout_core=${rollout_core#rollout_core_}
+[[ $rollout_core =~ ^[0-9]+$ ]] || { echo "[TRAINER] the rollout pod did not publish its NeuronCore"; exit 1; }
 # The rollout always runs on core 0 (see rollout.sh). If the device plugin gave this pod core 0,
 # take the core it gave the rollout pod instead.
 if [ "${NEURON_RT_VISIBLE_CORES%%[-,]*}" = 0 ]; then
