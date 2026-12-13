@@ -8,6 +8,8 @@ The Prometheus and Grafana install is not copied here. It is used as published u
 |---|---|
 | `observer-values.yaml` | Helm values that enable the Observer and turn off its PodMonitor and dashboard ConfigMaps, which need the Prometheus Operator CRDs and a Grafana sidecar that the in-cluster install does not have |
 | `observer-service.yaml` | A headless Service in front of the Observer pods, labelled so that the in-cluster Prometheus discovers it |
+| `dashboards/rl-grpo.json` | The "RL (GRPO) on Trainium" dashboard: the `rl_*` step metrics that [`grpo-pytorch`](../../examples/training/grpo-pytorch/) and [`grpo-trl`](../../examples/training/grpo-trl/) push to the Pushgateway, above NeuronCore utilization and device memory. `grpo-trl` pushes no generation time, training time or throughput, so those three panels stay empty for it (#27); `grpo-miles` pushes nothing |
+| `dashboards/gen_rl_dashboard.py` | Writes `dashboards/rl-grpo.json`; edit this and run it instead of editing the JSON |
 
 ## Prerequisites
 
@@ -32,7 +34,7 @@ kubectl --context "$KUBE_CONTEXT" apply -f observer-service.yaml
 kubectl --context "$KUBE_CONTEXT" -n neuron-observer get pods,endpointslices
 ```
 
-Install Prometheus and Grafana from awsome-distributed-ai and provision the chart's three Neuron dashboards. The in-cluster install is proposed upstream in [awslabs/awsome-distributed-ai#1345](https://github.com/awslabs/awsome-distributed-ai/pull/1345) and is not merged yet; the commit below is that pull request's head, the one this directory was verified with:
+Install Prometheus and Grafana from awsome-distributed-ai and provision the chart's three Neuron dashboards and this directory's RL dashboard. Run the commands from this directory. The in-cluster install is proposed upstream in [awslabs/awsome-distributed-ai#1345](https://github.com/awslabs/awsome-distributed-ai/pull/1345) and is not merged yet; the commit below is that pull request's head, the one this directory was verified with:
 
 ```bash
 export AWSOME_COMMIT=2784e43b1f6b2c827afb1b6537784852bd26b1eb
@@ -46,7 +48,8 @@ python3 "$MONITORING_DIR/install.py" apply --context "$KUBE_CONTEXT" --owner "$O
   --namespace in-cluster-monitoring --scrape-namespace neuron-observer --node-selector role=system \
   --dashboard "$DASHBOARDS/neuron-cluster-overview.json" \
   --dashboard "$DASHBOARDS/neuron-device-health.json" \
-  --dashboard "$DASHBOARDS/neuron-node-diagnostics.json"
+  --dashboard "$DASHBOARDS/neuron-node-diagnostics.json" \
+  --dashboard dashboards/rl-grpo.json
 python3 "$MONITORING_DIR/install.py" check --context "$KUBE_CONTEXT" --namespace in-cluster-monitoring
 ```
 
@@ -59,7 +62,7 @@ python3 "$MONITORING_DIR/install.py" check --context "$KUBE_CONTEXT" --namespace
 kubectl --context "$KUBE_CONTEXT" -n in-cluster-monitoring port-forward service/grafana 3000:80
 ```
 
-Open `http://localhost:3000/`, sign in as `admin`, and open "Neuron Cluster Overview", "Neuron Device Health" or "Neuron Node Diagnostics". The dashboards' "Scrape Job" variable shows `labelled-services`, the job name of the in-cluster Prometheus.
+Open `http://localhost:3000/`, sign in as `admin`, and open "Neuron Cluster Overview", "Neuron Device Health", "Neuron Node Diagnostics", or "RL (GRPO) on Trainium" while a GRPO example runs. The dashboards' "Scrape Job" variable shows `labelled-services`, the job name of the in-cluster Prometheus.
 
 ## Remove
 
