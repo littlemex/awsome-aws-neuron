@@ -1,4 +1,7 @@
-"""AReaL GRPO on GSM8K with the RLVR workflow, which works in SPMD mode (no proxy workers)."""
+"""AReaL GRPO on GSM8K with the RLVR workflow, which works in SPMD mode (no proxy workers).
+
+Written for this example on AReaL's public API (PPOTrainer, RLVRWorkflow, the GSM8K dataset and reward).
+"""
 import functools
 import sys
 

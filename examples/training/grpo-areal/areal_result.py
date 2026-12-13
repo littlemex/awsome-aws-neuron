@@ -5,11 +5,12 @@ AReaL prints "Train step N/M done" after each step, followed by a table with one
 'ppo_actor/task_reward/avg'. The checks ask for every step, a finite gradient norm at every step, a non-zero one at
 least once (a step whose groups all got equal rewards has no advantage, so a zero there is correct).
 
-The Neuron patch makes the rollout engine log "Neuron weight update: copied N tensors (M left on meta), K changed since
-the previous update" each time it copies new weights into the model it serves; the engine checks ask for one such
-update for every step (the engine may also load weights before the first step), each copying the same number of
-tensors, and for at least one update whose tensors differ from those of the update before it. The trainer's device
-type, written by setup.sh to /work/trainer.device, must be neuron.
+The Neuron patch makes the rollout engine log "Neuron weight update: copied N tensors (M left on meta), K changed in
+the served model" each time it copies new weights into the model it serves, after reading every copied tensor back;
+the engine checks ask for at least as many such updates as steps (the engine may also load weights before the first
+step), each copying the same number of tensors, and for at least one update that changed a tensor of the served
+model. The trainer's device type, written by setup.sh to /work/trainer.device, must be neuron. The NeuronCores the
+device plugin gave each side and the ones each side ran on, written by trainer.sh to /work/cores.json, are recorded.
 
   python3 areal_result.py <train log> <rollout log> <number of steps> <result.json>
 """
@@ -38,8 +39,12 @@ def main() -> None:
     grad_norms = floats("ppo_actor/update/grad_norm", log)
     syncs = floats("timeperf/update_weights", log)
     rewards = floats("ppo_actor/task_reward/avg", log)
+    cores = json.load(open("/work/cores.json")) if os.path.exists("/work/cores.json") else None
+    if cores:
+        first = lambda s: s.split(",")[0].split("-")[0]
+        cores["rollout_core_in_allocation"] = "0" in (first(cores["given_to_trainer"]), first(cores["given_to_rollout"]))
     device = open("/work/trainer.device").read().strip() if os.path.exists("/work/trainer.device") else None
-    result = {"device": device, "steps": steps, "grad_norm": grad_norms, "update_weights_seconds": [round(s, 2) for s in syncs],
+    result = {"device": device, "cores": cores, "steps": steps, "grad_norm": grad_norms, "update_weights_seconds": [round(s, 2) for s in syncs],
               "rewards": rewards,
               "engine_updates": [{"copied": c, "left_on_meta": m, "changed": k} for c, m, k in updates],
               "checks": {"device_is_neuron": device == "neuron",

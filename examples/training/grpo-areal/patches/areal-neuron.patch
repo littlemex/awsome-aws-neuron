@@ -1,5 +1,5 @@
 diff --git a/areal/engine/vllm_ext/areal_vllm_server.py b/areal/engine/vllm_ext/areal_vllm_server.py
-index f5e6022..d67c407 100644
+index f5e6022..05a3ba2 100644
 --- a/areal/engine/vllm_ext/areal_vllm_server.py
 +++ b/areal/engine/vllm_ext/areal_vllm_server.py
 @@ -1,7 +1,9 @@
@@ -34,8 +34,8 @@ index f5e6022..d67c407 100644
 +    from vllm.entrypoints.openai.utils import validate_json_request
 +    from vllm.entrypoints.utils import cli_env_setup, load_aware_call, with_cancellation
 +except ImportError:
-+    # vLLM >= 0.32 moved the server helpers under entrypoints.launchers and
-+    # entrypoints.serve.
++    # vLLM 0.32 (the vLLM Neuron image of this example) has the server helpers
++    # under entrypoints.launchers and entrypoints.serve.
 +    from vllm.entrypoints.launchers.cli_args import (
 +        make_arg_parser,
 +        validate_parsed_serve_args,
@@ -134,7 +134,7 @@ index f5e6022..d67c407 100644
      # Patch build_app so run_server uses our version
      _api_server_module.build_app = _areal_build_app
 +    try:
-+        # vLLM >= 0.32 builds the app in launchers.api_server.entry, which
++        # vLLM 0.32 builds the app in launchers.api_server.entry, which
 +        # imports build_app by name.
 +        import vllm.entrypoints.launchers.api_server.entry as _entry_module
 +
@@ -145,7 +145,7 @@ index f5e6022..d67c407 100644
      cli_env_setup()
      parser = FlexibleArgumentParser(
 diff --git a/areal/engine/vllm_ext/vllm_worker_extension.py b/areal/engine/vllm_ext/vllm_worker_extension.py
-index cad7bef..31be78b 100644
+index cad7bef..6ebba8c 100644
 --- a/areal/engine/vllm_ext/vllm_worker_extension.py
 +++ b/areal/engine/vllm_ext/vllm_worker_extension.py
 @@ -38,7 +38,10 @@ class VLLMWorkerExtension:
@@ -160,7 +160,7 @@ index cad7bef..31be78b 100644
  
      def _areal_needs_layerwise_reload(self) -> bool:
          # Only ROCm aiter MoE repacks unquantized expert weights after loading, so a
-@@ -63,6 +66,50 @@ class VLLMWorkerExtension:
+@@ -63,6 +66,62 @@ class VLLMWorkerExtension:
              self._areal_layerwise_reload = cached
          return cached
  
@@ -182,15 +182,17 @@ index cad7bef..31be78b 100644
 +        fresh.load_weights(
 +            model_path, torch.device("cpu"), runner.vllm_config.load_config.download_dir
 +        )
-+        logger.warning("Neuron weight update: copied %d tensors (%d left on meta), %d changed since the previous update", *self._neuron_copy_loaded(fresh, live))
++        logger.warning("Neuron weight update: copied %d tensors (%d left on meta), %d changed in the served model", *self._neuron_copy_loaded(fresh, live))
 +
 +    def _neuron_copy_loaded(self, fresh, live):
 +        """Copies every tensor the checkpoint loaded into the live model's storage, in place.
 +
-+        A loaded tensor with no tensor of the same name and shape in the live model is an
-+        error, not a skip: skipping it would leave the engine serving old weights. Tensors
-+        the checkpoint does not hold stay on the meta device and are left alone. Returns
-+        (copied, left on meta, changed since the previous update).
++        Fails instead of skipping when a loaded tensor has no tensor of the same name and
++        shape in the live model, when an update loads a different set of tensors than the
++        first update did, or when a tensor of the live model reads back different from the
++        loaded one after the copy. Tensors the checkpoint does not hold stay on the meta
++        device and are left alone. Returns (copied, left on meta, tensors of the live model
++        whose values the copy changed).
 +        """
 +        fresh_state, live_state = fresh.state_dict(), live.state_dict()
 +        loaded = {n: t for n, t in fresh_state.items() if t.device.type != "meta"}
@@ -200,18 +202,28 @@ index cad7bef..31be78b 100644
 +                f"weight update loaded {len(loaded)} tensors; {len(bad)} have no tensor of the "
 +                f"same name and shape in the model: {bad[:5]}"
 +            )
++        first = getattr(self, "_neuron_loaded_names", None)
++        if first is not None and first != set(loaded):
++            raise RuntimeError(
++                f"weight update loaded {len(loaded)} tensors, the first update loaded {len(first)}; "
++                f"names in only one of them: {sorted(first ^ set(loaded))[:5]}"
++            )
++        self._neuron_loaded_names = set(loaded)
++        changed = 0
 +        with torch.no_grad():
 +            for name, tensor in loaded.items():
-+                live_state[name].copy_(tensor.to(live_state[name].dtype))
-+        previous = getattr(self, "_neuron_previous_weights", {})
-+        changed = sum(1 for n, t in loaded.items() if n in previous and not torch.equal(previous[n], t))
-+        self._neuron_previous_weights = loaded
++                target = live_state[name]
++                new = tensor.to(device="cpu", dtype=target.dtype)
++                changed += not torch.equal(target.cpu(), new)
++                target.copy_(new)
++                if not torch.equal(target.cpu(), new):
++                    raise RuntimeError(f"weight update: {name} reads back different values after the copy")
 +        return len(loaded), len(fresh_state) - len(loaded), changed
 +
      def areal_update_weights(self, model_path):
          logger.info(f"start update weights, {model_path}", flush=True)
          try:
-@@ -74,6 +121,11 @@ class VLLMWorkerExtension:
+@@ -74,6 +133,11 @@ class VLLMWorkerExtension:
                      set_current_vllm_config(self.model_runner.vllm_config),
                  ):
                      self.model_runner.reload_weights(weights_path=model_path)
@@ -261,7 +273,7 @@ index 7aee978..b9a9d95 100644
          return NPUPlatform()
 diff --git a/areal/infra/platforms/neuron.py b/areal/infra/platforms/neuron.py
 new file mode 100644
-index 0000000..7131f73
+index 0000000..f801abd
 --- /dev/null
 +++ b/areal/infra/platforms/neuron.py
 @@ -0,0 +1,59 @@
@@ -288,7 +300,7 @@ index 0000000..7131f73
 +class NeuronPlatform(Platform):
 +    """AWS Trainium through the TorchNeuron backend (torch device ``neuron``)."""
 +
-+    device_name: str = "AWS Neuron"
++    device_name: str = "AWS Trainium"
 +    device_type: str = "neuron"
 +    dispatch_key: str = "PrivateUse1"
 +    ray_device_key: str = "neuron_cores"

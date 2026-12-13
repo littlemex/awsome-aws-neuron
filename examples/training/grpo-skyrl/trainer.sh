@@ -8,12 +8,15 @@ bash /opt/grpo/setup.sh trainer || exit 1
 rollout_alive() { [ ! -f /work/rollout.exited ] || { echo "[TRAINER] the rollout container exited"; exit 1; }; }
 until [ -f /work/rollout.cores ]; do rollout_alive; sleep 5; done
 rollout_core=$(cat /work/rollout.cores)
+given_core=${NEURON_RT_VISIBLE_CORES}
 if [ "${NEURON_RT_VISIBLE_CORES%%[-,]*}" = 0 ]; then
   export NEURON_RT_VISIBLE_CORES=${rollout_core}
 elif [ "${rollout_core%%[-,]*}" != 0 ]; then
   echo "[TRAINER] warning: the rollout runs on core 0, outside this pod's cores (${NEURON_RT_VISIBLE_CORES}, ${rollout_core}); it fails if another workload uses core 0"
 fi
 echo "[TRAINER] NeuronCore ${NEURON_RT_VISIBLE_CORES}, rollout on core 0"
+printf '{"given_to_trainer": "%s", "given_to_rollout": "%s", "trainer_runs_on": "%s", "rollout_runs_on": "0"}\n' \
+  "$given_core" "$rollout_core" "$NEURON_RT_VISIBLE_CORES" > /work/cores.json
 python3 /opt/grpo/prepare_gsm8k.py || exit 1
 until [ -f /work/model.ready ] && curl -sf localhost:8001/health >/dev/null; do rollout_alive; sleep 15; done
 echo "[TRAINER] rollout server is up"

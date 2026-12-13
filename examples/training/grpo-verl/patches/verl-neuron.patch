@@ -15,10 +15,10 @@ index ff72a2f..5232c68 100644
  
 diff --git a/verl/checkpoint_engine/ray_host_checkpoint_engine.py b/verl/checkpoint_engine/ray_host_checkpoint_engine.py
 new file mode 100644
-index 0000000..46fc329
+index 0000000..5de8cc7
 --- /dev/null
 +++ b/verl/checkpoint_engine/ray_host_checkpoint_engine.py
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,132 @@
 +# Copyright 2026 Amazon.com, Inc. or its affiliates. All rights reserved.
 +#
 +# Licensed under the Apache License, Version 2.0 (the "License");
@@ -41,12 +41,14 @@ index 0000000..46fc329
 +The cost is one host copy and one object-store transfer per sync, which makes
 +this backend a portable baseline rather than the fastest path.
 +
-+Only the latest snapshot is kept: publishing version ``v`` drops older ones, so a
-+reader that waits for an older version fails after ``GET_TIMEOUT_S`` instead of
-+waiting forever.
++Only the latest snapshot is kept: publishing version ``v`` drops older ones. A
++reader that asks for an older version fails at once, and a reader whose version is
++not published fails after ``VERL_RAY_HOST_GET_TIMEOUT_S`` seconds (default 1800)
++instead of waiting forever.
 +"""
 +
 +import asyncio
++import os
 +from collections.abc import AsyncGenerator, Generator
 +from typing import Any
 +
@@ -55,7 +57,7 @@ index 0000000..46fc329
 +
 +from .base import CheckpointEngine, CheckpointEngineRegistry
 +
-+GET_TIMEOUT_S = 1800
++GET_TIMEOUT_S = float(os.environ.get("VERL_RAY_HOST_GET_TIMEOUT_S", "1800"))
 +
 +
 +@ray.remote(num_cpus=0)
@@ -75,7 +77,7 @@ index 0000000..46fc329
 +        async with self._published:
 +            try:
 +                await asyncio.wait_for(
-+                    self._published.wait_for(lambda: self._snapshot is not None and self._version == version),
++                    self._published.wait_for(lambda: self._snapshot is not None and self._reached(version)),
 +                    GET_TIMEOUT_S,
 +                )
 +            except asyncio.TimeoutError:
@@ -83,7 +85,20 @@ index 0000000..46fc329
 +                    f"weight snapshot version {version} was not published within {GET_TIMEOUT_S} s "
 +                    f"(latest: {self._version})"
 +                ) from None
++            if self._version != version:
++                raise RuntimeError(
++                    f"weight snapshot version {version} was asked for after version {self._version} replaced it"
++                )
 +            return self._snapshot
++
++    def _reached(self, version) -> bool:
++        """True when the requested version or a newer one is published."""
++        if self._version == version:
++            return True
++        try:
++            return self._version > version
++        except TypeError:
++            return False
 +
 +
 +@CheckpointEngineRegistry.register("ray_host")
@@ -148,7 +163,7 @@ index 17f297b..c51b861 100644
  from .platform_rocm import PlatformROCm  # noqa: E402, F401
 diff --git a/verl/plugin/platform/platform_neuron.py b/verl/plugin/platform/platform_neuron.py
 new file mode 100644
-index 0000000..2099cbd
+index 0000000..4a5fc0d
 --- /dev/null
 +++ b/verl/plugin/platform/platform_neuron.py
 @@ -0,0 +1,165 @@
@@ -165,7 +180,7 @@ index 0000000..2099cbd
 +# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 +# See the License for the specific language governing permissions and
 +# limitations under the License.
-+"""AWS Neuron (Trainium / Inferentia) platform implementation.
++"""Platform for AWS Trainium NeuronCores through TorchNeuron (torch device ``neuron``).
 +
 +Training uses torch-neuronx, which registers the ``neuron`` device as
 +PrivateUse1 and provides ``torch.neuron``. Rollout runs on vLLM Neuron, which
@@ -231,7 +246,7 @@ index 0000000..2099cbd
 +
 +@PlatformRegistry.register(platform="aws")
 +class PlatformNeuron(PlatformBase):
-+    """Platform backend for AWS Neuron devices."""
++    """Platform backend for AWS Trainium NeuronCores."""
 +
 +    @property
 +    def device_name(self) -> str:
@@ -387,10 +402,10 @@ index c66b241..ebf6667 100644
      The only difference between critic and actor is how the raw model output is processed
 diff --git a/verl/workers/rollout/vllm/utils/neuron_worker_extension.py b/verl/workers/rollout/vllm/utils/neuron_worker_extension.py
 new file mode 100644
-index 0000000..fbb648c
+index 0000000..3986842
 --- /dev/null
 +++ b/verl/workers/rollout/vllm/utils/neuron_worker_extension.py
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,142 @@
 +# Copyright 2026 Amazon.com, Inc. or its affiliates. All rights reserved.
 +#
 +# Licensed under the Apache License, Version 2.0 (the "License");
@@ -469,7 +484,7 @@ index 0000000..fbb648c
 +        t1 = time.perf_counter()
 +        copied, on_meta, changed = self._load_state_into_live_model(state)
 +        logger.warning(
-+            "Neuron weight update: copied %d tensors (%d left on meta), %d changed since the previous update; %d received in %.2f s, copied in %.2f s",
++            "Neuron weight update: copied %d tensors (%d left on meta), %d changed in the served model; %d received in %.2f s, copied in %.2f s",
 +            copied,
 +            on_meta,
 +            changed,
@@ -501,10 +516,12 @@ index 0000000..fbb648c
 +    def _neuron_copy_loaded(self, fresh, live):
 +        """Copies every tensor the checkpoint loaded into the live model's storage, in place.
 +
-+        A loaded tensor with no tensor of the same name and shape in the live model is an
-+        error, not a skip: skipping it would leave the engine serving old weights. Tensors
-+        the checkpoint does not hold stay on the meta device and are left alone. Returns
-+        (copied, left on meta, changed since the previous update).
++        Fails instead of skipping when a loaded tensor has no tensor of the same name and
++        shape in the live model, when an update loads a different set of tensors than the
++        first update did, or when a tensor of the live model reads back different from the
++        loaded one after the copy. Tensors the checkpoint does not hold stay on the meta
++        device and are left alone. Returns (copied, left on meta, tensors of the live model
++        whose values the copy changed).
 +        """
 +        fresh_state, live_state = fresh.state_dict(), live.state_dict()
 +        loaded = {n: t for n, t in fresh_state.items() if t.device.type != "meta"}
@@ -514,10 +531,20 @@ index 0000000..fbb648c
 +                f"weight update loaded {len(loaded)} tensors; {len(bad)} have no tensor of the "
 +                f"same name and shape in the model: {bad[:5]}"
 +            )
++        first = getattr(self, "_neuron_loaded_names", None)
++        if first is not None and first != set(loaded):
++            raise RuntimeError(
++                f"weight update loaded {len(loaded)} tensors, the first update loaded {len(first)}; "
++                f"names in only one of them: {sorted(first ^ set(loaded))[:5]}"
++            )
++        self._neuron_loaded_names = set(loaded)
++        changed = 0
 +        with torch.no_grad():
 +            for name, tensor in loaded.items():
-+                live_state[name].copy_(tensor.to(live_state[name].dtype))
-+        previous = getattr(self, "_neuron_previous_weights", {})
-+        changed = sum(1 for n, t in loaded.items() if n in previous and not torch.equal(previous[n], t))
-+        self._neuron_previous_weights = loaded
++                target = live_state[name]
++                new = tensor.to(device="cpu", dtype=target.dtype)
++                changed += not torch.equal(target.cpu(), new)
++                target.copy_(new)
++                if not torch.equal(target.cpu(), new):
++                    raise RuntimeError(f"weight update: {name} reads back different values after the copy")
 +        return len(loaded), len(fresh_state) - len(loaded), changed

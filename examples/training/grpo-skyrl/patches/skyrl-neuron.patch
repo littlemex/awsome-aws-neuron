@@ -1,9 +1,9 @@
 diff --git a/skyrl/backends/skyrl_train/inference_servers/neuron_worker_wrap.py b/skyrl/backends/skyrl_train/inference_servers/neuron_worker_wrap.py
 new file mode 100644
-index 0000000..bf0c475
+index 0000000..8d7453e
 --- /dev/null
 +++ b/skyrl/backends/skyrl_train/inference_servers/neuron_worker_wrap.py
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,132 @@
 +"""Worker extension that gives vLLM Neuron's worker SkyRL's delta weight sync.
 +
 +vLLM's GPU worker implements the weight-transfer control plane
@@ -77,7 +77,7 @@ index 0000000..bf0c475
 +        with set_current_vllm_config(self.model_runner.vllm_config):
 +            copied, on_meta, changed = self._skyrl_copy_checkpoint_into_model(str(store._current_checkpoint_dir()))
 +        logger.warning(
-+            "Neuron weight update: copied %d tensors (%d left on meta), %d changed since the previous update; target_version=%s in %.3f s",
++            "Neuron weight update: copied %d tensors (%d left on meta), %d changed in the served model; target_version=%s in %.3f s",
 +            copied,
 +            on_meta,
 +            changed,
@@ -104,10 +104,12 @@ index 0000000..bf0c475
 +    def _neuron_copy_loaded(self, fresh, live):
 +        """Copies every tensor the checkpoint loaded into the live model's storage, in place.
 +
-+        A loaded tensor with no tensor of the same name and shape in the live model is an
-+        error, not a skip: skipping it would leave the engine serving old weights. Tensors
-+        the checkpoint does not hold stay on the meta device and are left alone. Returns
-+        (copied, left on meta, changed since the previous update).
++        Fails instead of skipping when a loaded tensor has no tensor of the same name and
++        shape in the live model, when an update loads a different set of tensors than the
++        first update did, or when a tensor of the live model reads back different from the
++        loaded one after the copy. Tensors the checkpoint does not hold stay on the meta
++        device and are left alone. Returns (copied, left on meta, tensors of the live model
++        whose values the copy changed).
 +        """
 +        fresh_state, live_state = fresh.state_dict(), live.state_dict()
 +        loaded = {n: t for n, t in fresh_state.items() if t.device.type != "meta"}
@@ -117,12 +119,22 @@ index 0000000..bf0c475
 +                f"weight update loaded {len(loaded)} tensors; {len(bad)} have no tensor of the "
 +                f"same name and shape in the model: {bad[:5]}"
 +            )
++        first = getattr(self, "_neuron_loaded_names", None)
++        if first is not None and first != set(loaded):
++            raise RuntimeError(
++                f"weight update loaded {len(loaded)} tensors, the first update loaded {len(first)}; "
++                f"names in only one of them: {sorted(first ^ set(loaded))[:5]}"
++            )
++        self._neuron_loaded_names = set(loaded)
++        changed = 0
 +        with torch.no_grad():
 +            for name, tensor in loaded.items():
-+                live_state[name].copy_(tensor.to(live_state[name].dtype))
-+        previous = getattr(self, "_neuron_previous_weights", {})
-+        changed = sum(1 for n, t in loaded.items() if n in previous and not torch.equal(previous[n], t))
-+        self._neuron_previous_weights = loaded
++                target = live_state[name]
++                new = tensor.to(device="cpu", dtype=target.dtype)
++                changed += not torch.equal(target.cpu(), new)
++                target.copy_(new)
++                if not torch.equal(target.cpu(), new):
++                    raise RuntimeError(f"weight update: {name} reads back different values after the copy")
 +        return len(loaded), len(fresh_state) - len(loaded), changed
 diff --git a/skyrl/backends/skyrl_train/inference_servers/render_server.py b/skyrl/backends/skyrl_train/inference_servers/render_server.py
 index 79ddc58..8157a2c 100644

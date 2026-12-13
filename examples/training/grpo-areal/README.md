@@ -16,7 +16,7 @@ It is a smoke test: two training steps of two prompts with four samples each and
 | `constraints-rollout.txt`, `constraints-trainer.txt` | The versions of every package `setup.sh` installs, from the verified run, used as pip constraints |
 | `patches/areal-neuron.patch` | The Neuron changes to AReaL (see below) |
 | `rollout.sh`, `trainer.sh` | The two containers' entry points |
-| `gsm8k_rlvr.py` | AReaL's GSM8K GRPO entry point with the GSM8K reward, with Qwen3's thinking off and [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) at a pinned revision |
+| `gsm8k_rlvr.py` | A GSM8K GRPO entry point written for this example on AReaL's `PPOTrainer` and RLVR workflow with the GSM8K reward, with Qwen3's thinking off and [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) at a pinned revision |
 | `areal_result.py` | Reads the trainer's and the rollout server's logs and writes the result file |
 | `kubernetes/grpo-areal-job.yaml` | The Job |
 
@@ -25,10 +25,10 @@ It is a smoke test: two training steps of two prompts with four samples each and
 | Change | Files | Why |
 |---|---|---|
 | A `neuron` platform | `areal/infra/platforms/neuron.py`, `__init__.py` | AReaL selects its device through a platform object and has no Neuron platform |
-| vLLM 0.32 imports and pause API | `areal/engine/vllm_ext/areal_vllm_server.py` | vLLM Neuron ships vLLM 0.32, where the server helpers moved, `pause_generation` takes `mode`, and the app is built in `launchers.api_server.entry`, so AReaL's `build_app` is installed there too |
+| vLLM 0.32 imports and pause API | `areal/engine/vllm_ext/areal_vllm_server.py` | The vLLM Neuron image of this example ships vLLM 0.32, which has the server helpers under `entrypoints.launchers` and `entrypoints.serve`, `pause_generation` takes `mode`, and the app is built in `launchers.api_server.entry`, so AReaL's `build_app` is installed there too |
 | `AREAL_VLLM_PAUSE_CLEAR_CACHE=0` turns off the cache resets on pause | `areal/engine/vllm_ext/areal_vllm_server.py` | vLLM Neuron's worker does not implement them; `rollout.sh` sets it |
-| No barrier in `sync()` with one worker | `areal/engine/vllm_ext/vllm_worker_extension.py` | A single worker has nothing to wait for, and the barrier fails on vLLM Neuron. It changes the behaviour on every platform only when there is one worker |
-| Disk weight reload for vLLM Neuron | `areal/engine/vllm_ext/vllm_worker_extension.py` | vLLM Neuron loads a checkpoint once into a compiled model; the extension loads the new checkpoint into a host-side copy and copies every loaded tensor into the live model's storage, failing when one has no match, and logs how many tensors changed |
+| No barrier in `sync()` with one worker | `areal/engine/vllm_ext/vllm_worker_extension.py` | A single worker has nothing to wait for, and the barrier failed on vLLM Neuron in this example. It changes the behaviour on every platform only when there is one worker |
+| Disk weight reload for vLLM Neuron | `areal/engine/vllm_ext/vllm_worker_extension.py` | vLLM Neuron loads a checkpoint once into a compiled model; the extension loads the new checkpoint into a host-side copy and copies every loaded tensor into the live model's storage, failing when one has no match or reads back different, and logs how many tensors of the served model changed |
 | No `torch.compile` for the log-prob helpers on Neuron | `areal/utils/functional/vocab_parallel.py` | The `neuron` device has no inductor backend |
 
 The patch is a modification of AReaL and stays under AReaL's Apache-2.0 license. It is not yet proposed to AReaL; the proposal is tracked in [#12](https://github.com/littlemex/awsome-aws-neuron/issues/12) and [#11](https://github.com/littlemex/awsome-aws-neuron/issues/11).
@@ -36,8 +36,8 @@ The patch is a modification of AReaL and stays under AReaL's Apache-2.0 license.
 ## Prerequisites
 
 - An Amazon EKS cluster with a Trainium node group, for example from [`architectures/amazon-eks`](../../../architectures/amazon-eks/), and `kubectl` pointing at it.
-- The node group advertises the `aws.amazon.com/neuroncore` resource (Neuron device plugin); each side requests one NeuronCore and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint. One trn2.3xlarge has four.
-- The node's NeuronCore 0 is not used by another workload. vLLM Neuron does not accept `NEURON_RT_VISIBLE_CORES` and always runs on the first NeuronCore of the device (see Known limits).
+- The node group advertises the `aws.amazon.com/neuroncore` resource (Neuron device plugin); each side requests one NeuronCore and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint. One trn2.3xlarge has four (logical NeuronCores, at the default of two physical cores each).
+- The node's NeuronCore 0 is not used by another workload. In the vLLM Neuron image of this example, the server ran on the first NeuronCore of the device whatever `NEURON_RT_VISIBLE_CORES` said (see Known limits).
 - Outbound internet access from the nodes, to clone AReaL, install packages from PyPI and download [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) (Apache-2.0) and [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) from Hugging Face, both at pinned revisions.
 - With no Trainium node (outside a Capacity Block window, or after a Spot interruption) the pod stays `Pending` and `run.sh` ends as not passed at its timeout; look at `kubectl describe pod -l job-name=grpo-areal`.
 
@@ -64,8 +64,8 @@ A run takes about 25 minutes; most of it is package installation and the Neuron 
 | `all_steps_ran` | The trainer logged both steps |
 | `gradient_finite` | Every step logged a finite gradient norm |
 | `gradient_nonzero_once` | At least one step had a non-zero gradient norm. A step whose groups all got equal rewards has no advantage, so a zero in one step is correct |
-| `engine_loaded_every_step` | The rollout engine copied weights into the model it serves at least as many times as there were steps, the same number of tensors each time. The copy fails, instead of skipping, when a loaded tensor has no tensor of the same name and shape in the served model |
-| `engine_weights_changed` | At least one update loaded tensors that differ from those of the update before it, so new weights reached the model the engine serves. The first update has nothing to compare with and always reports 0 |
+| `engine_loaded_every_step` | The rollout engine copied weights into the model it serves at least as many times as there were steps, the same number of tensors each time. The copy fails, instead of skipping, when a loaded tensor has no tensor of the same name and shape in the served model, when an update loads a different set of tensors than the first one, or when a copied tensor reads back different |
+| `engine_weights_changed` | At least one update changed the values of a tensor of the model the engine serves; the patch compares each tensor of the served model with the loaded one before copying it |
 | `scripts_match_checkout` | The pod ran the files of the checkout |
 
 <<FILL areal sample>>
@@ -83,7 +83,7 @@ kubectl delete configmap grpo-areal-scripts
 
 ## Known limits
 
-- vLLM Neuron does not accept `NEURON_RT_VISIBLE_CORES` and always runs on the first NeuronCore of the device. `rollout.sh` records the core the device plugin gave the rollout container, and `trainer.sh` uses that core instead when the plugin gave the trainer core 0. If the plugin gives the pod neither core 0, the rollout still runs on core 0, outside the pod's allocation, and the trainer prints a warning; the run then fails when another workload on the node uses core 0, which is why it is a prerequisite.
+- In the vLLM Neuron image of this example, the server ran on the first NeuronCore of the device whatever `NEURON_RT_VISIBLE_CORES` said. `rollout.sh` records the core the device plugin gave the rollout container, and `trainer.sh` uses that core instead when the plugin gave the trainer core 0. If the plugin gives the pod neither core 0, the rollout still runs on core 0, outside the pod's allocation, and the trainer prints a warning; the run then fails when another workload on the node uses core 0, which is why it is a prerequisite. The result file records, under `cores`, the cores the plugin gave each side, the ones each side ran on, and `rollout_core_in_allocation`; the verified runs took the branch shown there.
 - The weight update can be requested before the trainer has finished writing the checkpoint. The server then answers 400 ("No .safetensors files found") and AReaL's retry succeeds on a later attempt.
 - AReaL declares Python below 3.13; the Neuron containers use Python 3.14, so `setup.sh` installs AReaL with `--ignore-requires-python`.
 - The recipe file is AReaL's `gsm8k_grpo_cpu.yaml`, which has the small-batch settings; the device comes from the platform, and `setup.sh` stops when the trainer's platform is not `neuron`.

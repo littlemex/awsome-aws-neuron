@@ -16,6 +16,7 @@ rollout_core=${rollout_core#rollout_core_}
 [[ $rollout_core =~ ^[0-9]+$ ]] || { echo "[TRAINER] the rollout pod did not publish its NeuronCore"; exit 1; }
 # The rollout always runs on core 0 (see rollout.sh). If the device plugin gave this pod core 0,
 # take the core it gave the rollout pod instead.
+given_core=${NEURON_RT_VISIBLE_CORES}
 if [ "${NEURON_RT_VISIBLE_CORES%%[-,]*}" = 0 ]; then
   export NEURON_RT_VISIBLE_CORES=${rollout_core}
 elif [ "${rollout_core}" != 0 ]; then
@@ -23,6 +24,8 @@ elif [ "${rollout_core}" != 0 ]; then
 fi
 ray start --address="${RAY_HEAD}:6379" --num-gpus=0 --resources='{"NEURON": 1, "trainer_node": 1}' --disable-usage-stats >/dev/null || exit 1
 echo "[TRAINER] NeuronCore ${NEURON_RT_VISIBLE_CORES}, rollout on core 0"
+printf '{"given_to_trainer": "%s", "given_to_rollout": "%s", "trainer_runs_on": "%s", "rollout_runs_on": "0"}\n' \
+  "$given_core" "$rollout_core" "$NEURON_RT_VISIBLE_CORES" > /work/cores.json
 cd /opt/verl
 # Pin the trainer pool to this pod and the rollout pool to the rollout pod.
 export VERL_PLATFORM=aws
