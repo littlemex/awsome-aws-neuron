@@ -79,6 +79,6 @@ helm --kube-context "$KUBE_CONTEXT" upgrade neuron oci://public.ecr.aws/neuron/n
 
 ## Verified environment
 
-| Date | Neuron SDK | Helm chart | Instance | Orchestrator | awsome-distributed-ai commit |
-|---|---|---|---|---|---|
-| 2026-12-12 | 2.34.0 (Observer 0.3.0) | neuron-helm-chart 1.12.0 | trn2.3xlarge, Spot, 1 node | Amazon EKS 1.36 | `2784e43` |
+| Date | Neuron SDK | Instance | Orchestrator | Helm chart | Upstream awsome-distributed-ai | Verified in |
+|---|---|---|---|---|---|---|
+| 2026-12-12 | 2.34.0 (Observer 0.3.0) | trn2.3xlarge, Spot, 1 node | Amazon EKS 1.36 | neuron-helm-chart 1.12.0 | `2784e43` | #2 |
