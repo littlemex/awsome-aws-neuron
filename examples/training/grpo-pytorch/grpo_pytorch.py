@@ -9,6 +9,8 @@ The first step compiles every graph (about 12 minutes for Qwen3-0.6B on trn2.3xl
 """
 
 import argparse
+import json
+import math
 import os
 import re
 import time
@@ -45,6 +47,8 @@ def main() -> None:
                    help="digits: share of digit characters in the completion, a smoke-test reward that differs between "
                         "samples so the advantage, and therefore the gradient, is not zero after a few tokens")
     p.add_argument("--run", default=os.environ.get("RL_RUN", "grpo-pytorch"))
+    p.add_argument("--result-file", default=os.environ.get("RL_RESULT_FILE", ""),
+                   help="when set, the device, the per-step metrics and the pass checks are written there as JSON")
     a = p.parse_args()
 
     dev = torch.device("neuron")
@@ -53,6 +57,7 @@ def main() -> None:
     model = AutoModelForCausalLM.from_pretrained(a.model, torch_dtype=torch.bfloat16).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=1e-6)
     df = pd.read_parquet(a.data)
+    steps = []
 
     for step in range(a.steps):
         rows = df.sample(a.prompts, random_state=step)
@@ -88,11 +93,21 @@ def main() -> None:
         t_train = time.time() - t1
         print(f"[step {step}] reward_mean={r.mean().item():.3f} loss={loss.item():.5f} grad_norm={gn.item():.4f} max_param_change={moved:.3e} "
               f"gen={t_gen:.1f}s train={t_train:.1f}s sample={texts[0][:80]!r}", flush=True)
+        steps.append({"step": step, "reward_mean": round(r.mean().item(), 4), "loss": loss.item(), "grad_norm": gn.item(),
+                      "max_param_change": moved, "generate_seconds": round(t_gen, 1), "train_seconds": round(t_train, 1)})
         if a.push_url:
             push(a.push_url, a.run, step, {
                 "step": step, "reward_mean": r.mean().item(), "loss": loss.item(), "grad_norm": gn.item(),
                 "generate_seconds": t_gen, "train_seconds": t_train,
                 "generated_tokens": int(mask.sum().item()), "tokens_per_second": mask.sum().item() / t_gen})
+    if a.result_file:
+        device = str(next(model.parameters()).device)
+        checks = {"device_is_neuron": device.startswith("neuron"),
+                  "all_steps_ran": len(steps) == a.steps,
+                  "gradient_nonzero": all(math.isfinite(s["grad_norm"]) and s["grad_norm"] > 0 for s in steps),
+                  "weights_moved": all(s["max_param_change"] > 0 for s in steps)}
+        with open(a.result_file, "w") as f:
+            json.dump({"device": device, "steps": steps, "checks": checks}, f)
     print("[DONE] native GRPO ran generate + backward + optimizer step on device neuron")
 
 

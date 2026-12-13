@@ -1,6 +1,7 @@
 # miles GRPO smoke run on one trn2.3xlarge. One Pod holds the whole Trainium2 device: the sglang-neuron engine
 # serves the policy on logical cores 2-3 and the torchtitan trainer runs on cores 0-1, with weight sync between
-# them. Set the image to the one built with build-image.md. The launcher comes from the ConfigMap grpo-miles-launch.
+# them. run.sh fills in the image built as the README describes and creates the ConfigMap
+# grpo-miles-launch with the launcher.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -28,7 +29,7 @@ spec:
             privileged: true
           env:
             - name: PYTHONPATH
-              value: /root/miles
+              value: /root/miles:/opt/launch
             - name: RUN_ID
               value: grpo-miles-smoke
             - name: ENGINE_TP_SIZE
@@ -56,7 +57,9 @@ spec:
               done
               echo "[OK] engine healthy at $(date -Is)"
               TORCH_NEURONX_NEFF_CACHE_DIR=/work/cache/trainer/neff \
-                python3 /opt/launch/run_qwen3_0p6b_trn2.py train $COMMON --recipe smoke
+                python3 /opt/launch/run_qwen3_0p6b_trn2.py train $COMMON --recipe smoke 2>&1 | tee $L/train.log
+              python3 /opt/launch/miles_result.py $L/train.log $NUM_ROLLOUT /work/result.json
+              python3 /opt/launch/result_line.py /work/result.json /opt/launch
               echo "[DONE] miles GRPO finished $NUM_ROLLOUT rollouts"
           resources:
             limits:

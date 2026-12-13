@@ -36,8 +36,9 @@ MODEL = L.TitanNeuronModel(
     train_args="--distributed-backend neuron:neuron,cpu:gloo ",
 )
 
-# execute_train names dapo-math; flags given later win, so these point the rollout at GSM8K
-GSM8K_ARGS = "--prompt-data {data_dir}/gsm8k/train.parquet --input-key messages "
+# execute_train names dapo-math; flags given later win, so these point the rollout at GSM8K. The reward is the
+# smoke-test reward of digits_reward.py, beside this file, because the GSM8K reward is 0 at 64 tokens.
+GSM8K_ARGS = "--prompt-data {data_dir}/gsm8k/train.parquet --input-key messages --custom-rm-path digits_reward.reward "
 
 app = typer.Typer()
 
