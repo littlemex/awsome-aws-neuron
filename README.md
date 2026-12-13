@@ -44,7 +44,7 @@ what actually exists today — not what is planned.
 
 ## Repository Layout
 
-```
+```text
 ├── architectures/               # Cluster reference architectures (CloudFormation, Terraform)
 ├── examples/                    # Runnable training, inference, and use-case examples
 │   ├── training/                 #   framework-centric training examples

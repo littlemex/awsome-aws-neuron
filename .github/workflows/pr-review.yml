@@ -194,11 +194,14 @@ jobs:
               VIOLATIONS=$((VIOLATIONS + 1))
             fi
 
-            if grep -i "neuron-helm-chart" "$f" > /dev/null 2>&1; then
-              if grep -i "neuron-helm-chart" "$f" | grep -v -- "--version" > /dev/null 2>&1; then
-                echo "[FAIL] $f: installs neuron-helm-chart without --version - pin the chart version."
-                VIOLATIONS=$((VIOLATIONS + 1))
-              fi
+            # Join backslash-continued lines, then look only at helm commands that fetch the chart.
+            UNPINNED=$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' "$f" \
+              | grep -i -E "helm[^|;&]*[[:space:]](install|upgrade|template|pull)[[:space:]][^|;&]*neuron-helm-chart" \
+              | grep -v -- "--version" || true)
+            if [ -n "$UNPINNED" ]; then
+              echo "[FAIL] $f: a helm command fetches neuron-helm-chart without --version - pin the chart version."
+              echo "$UNPINNED"
+              VIOLATIONS=$((VIOLATIONS + 1))
             fi
           done
 
