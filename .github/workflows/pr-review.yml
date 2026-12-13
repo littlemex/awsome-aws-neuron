@@ -2,8 +2,6 @@ name: PR Review
 
 on:
   pull_request:
-    branches:
-      - main
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -309,7 +307,8 @@ jobs:
               FOUND=1
             fi
 
-            HITS=$(grep -n -E "(^|[^0-9])[0-9]{12}([^0-9]|$)" "$f" || true)
+            HITS=$(grep -n -P "(?<![0-9A-Za-z])[0-9]{12}(?![0-9A-Za-z])" "$f" \
+              | grep -v -F -f <(grep -o -E "^[0-9]{12}" .github/account-id-allowlist.txt) || true)
             if [ -n "$HITS" ]; then
               echo "[FAIL] $f: 12-digit AWS account ID"
               echo "$HITS"
@@ -328,7 +327,8 @@ jobs:
 
           if [ "$FOUND" -ne 0 ]; then
             echo "Found account ID / ARN / Capacity Reservation ID patterns in changed files."
-            echo "The placeholder cr-0123456789abcdef0 is allowed; real IDs are not."
+            echo "The placeholder cr-0123456789abcdef0 and the documentation account IDs in"
+            echo ".github/account-id-allowlist.txt are allowed; real IDs are not."
             exit 1
           fi
           echo "No account ID / ARN / Capacity Reservation ID patterns found."

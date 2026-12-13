@@ -54,15 +54,20 @@ not pad a focused fix to make it look substantive.
   hardware. "Real-hardware evidence" means an end-to-end run on actual
   Trainium or Inferentia instances at the stated scale — not a CPU-only
   dry run, not a mock, not a compile-only check.
-- Every example README must carry a **verified environment** table recording
-  what the last successful end-to-end run actually used:
+- Every example README must carry a **Verified environment** table, one row
+  per verified configuration, with these columns:
 
-  | Date | Neuron SDK | Driver (aws-neuronx-dkms) | AMI / DLC | Helm chart version | Commit |
-  | --- | --- | --- | --- | --- | --- |
-  | 2026-01-15 | 2.27.0 | 2.21.63.0 | Deep Learning AMI Neuron (Ubuntu 22.04) 20260110 | neuron-helm-chart 1.3.0 | abc1234 |
+  | Date | Neuron SDK | Instance | Orchestrator | Verified in |
+  | --- | --- | --- | --- | --- |
+  | 2026-01-15 | 2.27.0 | trn2.48xlarge, 2 nodes | Amazon EKS 1.33 | #42 |
 
-  Omit columns that do not apply (e.g. "Helm chart version" for a plain EC2
-  example).
+  *Instance* is the type and count actually run. *Orchestrator* includes its
+  version (`Amazon EKS 1.36`), or `EC2` if there is none. *Verified in* is the
+  pull request in this repository whose `## Test Results` holds the evidence.
+  Add columns before *Verified in* for anything that affects reproduction and
+  is not pinned in the example's own files (AMI release, driver, Helm chart,
+  container images, capacity type, an upstream commit), and optionally a
+  *Result* column with the numbers the run printed.
 - **Stale rule**: a verified-environment row whose Neuron SDK version is
   more than two Neuron SDK releases behind the current release is marked
   `stale` in the table and should be re-verified before being trusted.
@@ -90,9 +95,11 @@ This repository does not host model definitions or operator
 implementations. See [docs/model-support-policy.md](./docs/model-support-policy.md)
 for the full boundary; in short: a model port belongs upstream (e.g. in
 vLLM or a Neuron plugin), and this repo only pins a commit or image digest
-and links to the upstream PR. Do not hide a model port inside a Dockerfile
-as a `sed` substitution or a `git apply` of a local patch — if it changes
-model or operator behavior, it is a port, and it does not belong here.
+and links to the upstream PR. Do not hide a model port in a `sed`
+substitution or a local patch — if it changes model or operator behavior, it
+is a port, and it does not belong here. Patches that only make an upstream
+framework run on Neuron are allowed under "Integration patches" in the
+policy.
 
 ### Fail-closed behavior
 

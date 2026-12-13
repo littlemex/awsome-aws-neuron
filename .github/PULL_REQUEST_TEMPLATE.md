@@ -67,5 +67,6 @@ examples/
 - [ ] External dependencies are pinned to a specific version, commit, or image digest (no `latest`).
 - [ ] A README is included or updated with prerequisites, instructions, known issues, and a verified-environment table.
 - [ ] New test cases follow the [expected directory structure](#directory-structure).
+- [ ] The Status table in the root README is updated if this PR adds the first content under a top-level directory.
 - [ ] This PR does not add a model definition or operator implementation (see [docs/model-support-policy.md](https://github.com/littlemex/awsome-aws-neuron/blob/main/docs/model-support-policy.md)).
 - [ ] Test Results above contain e2e evidence from a real Trainium/Inferentia run (or this PR is marked `docs-only`).

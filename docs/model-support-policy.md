@@ -12,12 +12,10 @@ new model.
 - Ports of a model to a serving engine or training framework (for example,
   adding a model to the vLLM Neuron plugin, or to NxD Inference/NxD
   Training).
-- Any change inside a Dockerfile that patches a model or operator
-  implementation in place — for example a `sed` substitution against a
-  vendored source file, or a `git apply` of a local patch against an
-  upstream package. If a change in this repository alters model or
-  operator behavior, it is a port, and it does not belong here regardless
-  of how it is packaged.
+- Any change that patches a model or operator implementation in place,
+  however it is packaged: a `sed` substitution, a local patch, or an
+  import-time monkeypatch. If it alters what a model or operator computes,
+  it is a port, and it does not belong here.
 
 Model and operator work belongs upstream, in the project that owns the
 model or the runtime: for example [vLLM](https://github.com/vllm-project/vllm),
@@ -38,6 +36,22 @@ model port once it exists upstream. The dependency is expressed as:
 This keeps the Neuron-specific delta in this repository small: it shows
 how to run the model at a given scale, on given hardware, with a given
 orchestrator — not how the model works internally.
+
+## Integration patches
+
+An example may carry a patch against an upstream *framework* that cannot yet
+run on Neuron. The patch may only change where and how the framework runs
+(device or platform selection, process and resource placement, weight
+transfer), never model definitions, operators or kernels. It must:
+
+1. be a file under `patches/` in the example, applied with `git apply` to a
+   pinned upstream commit;
+2. be described in the example's README: each change, the files it touches,
+   and why it is needed;
+3. link the upstream issue or pull request that proposes it, or, until one
+   is filed, an issue in this repository that tracks it;
+4. keep the upstream project's license, which the README names; and
+5. be deleted, with the pin moved, once upstream carries the change.
 
 ## Why
 
