@@ -7,7 +7,7 @@ least once (a step whose groups all got equal rewards has no advantage, so a zer
 
 The Neuron patch makes the rollout engine log "Neuron weight update: copied N tensors (M left on meta), K changed since
 the previous update" each time it copies new weights into the model it serves; the engine checks ask for one such
-update per step and for at least one update that changed a tensor.
+update per step, each copying the same number of tensors, and for at least one update that changed a tensor.
 
   python3 areal_result.py <train log> <rollout log> <number of steps> <result.json>
 """
@@ -39,7 +39,8 @@ def main() -> None:
               "checks": {"all_steps_ran": len(steps) == want,
                          "gradient_finite": len(grad_norms) == want and all(math.isfinite(g) for g in grad_norms),
                          "gradient_nonzero_once": any(math.isfinite(g) and g > 0 for g in grad_norms),
-                         "engine_loaded_every_step": len(updates) >= want and all(c > 0 for c, _, _ in updates),
+                         "engine_loaded_every_step": len(updates) >= want and len({c for c, _, _ in updates}) == 1
+                         and all(c > 0 for c, _, _ in updates),
                          "engine_weights_changed": any(k > 0 for _, _, k in updates)}}
     with open(out, "w") as f:
         json.dump(result, f)

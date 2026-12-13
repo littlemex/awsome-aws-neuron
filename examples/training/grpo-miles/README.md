@@ -46,7 +46,7 @@ The image is about 13 GB. The image of the verified runs below was built with Bu
 
 ## Run on Amazon EKS
 
-With the image from the build above, `run.sh` creates the ConfigMap with the launcher, starts the Job on the current `kubectl` context, waits for it, and writes `grpo-miles-result.json` and the full pod log to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). Keep `RESULT_DIR` outside the checkout, so that a second run still starts from a clean tree.
+With the image from the build above, `run.sh` creates the ConfigMap with the launcher, starts the Job on the current `kubectl` context, waits for it, and writes `grpo-miles-result.json` and the full pod log to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). `RESULT_DIR` defaults to `~/awsome-aws-neuron-results`; keep it outside the checkout, because `run.sh` refuses to run on uncommitted changes.
 
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
@@ -68,7 +68,7 @@ update_weights_time': 1.9337739944458008
 [DONE] miles GRPO finished 2 rollouts
 ```
 
-The launcher replaces miles' GSM8K reward with `digits_reward.py`. At 64 tokens a 0.6B model almost never writes a boxed answer, so the GSM8K reward is 0 for every sample, the group-relative advantage is 0, and the policy gradient is exactly 0 (`train/grad_norm` 0.0). The share of digit characters differs between the samples of a group, so the gradient is not zero and the weights move. `rollout/rewards`, and the `rewards` field of the result file that copies it, is miles' reward after the normalization within each group, so it averages to about 0; the raw reward is `rollout/raw_reward_filtered` in the log, about 0.05. The run shows that rollout, training and weight sync complete, not that the policy improves.
+The launcher replaces miles' GSM8K reward with `digits_reward.py`. At 64 tokens a 0.6B model almost never writes a boxed answer, so the GSM8K reward is 0 for every sample, the group-relative advantage is 0, and the policy gradient is exactly 0 (`train/grad_norm` 0.0). The share of digit characters differs between the samples of a group, so the gradient is not zero and the weights move. The `raw_rewards` field of the result file is `rollout/raw_reward`, the reward before miles normalizes it within each group; `rollout/rewards` in the log is the normalized reward, so it averages to about 0. The run shows that rollout, training and weight sync complete, not that the policy improves.
 
 ## Remove
 
@@ -84,7 +84,7 @@ kubectl delete configmap grpo-miles-launch
 - miles' Dockerfile at this commit builds on [`pytorch-inference-sglang-neuron:v0.1.0-neuron-py314-sdk-2.33.0-ubuntu26.04`](https://github.com/radixark/miles/blob/daa739af0fe31a6f28aa5c503161f274d36e7d85/docker/Dockerfile.neuron#L8), so this example runs on 2.33 while the other examples in this directory run on 2.34.
 - miles' Trainium path patches sglang-neuron's weight sync at build time with a patch that ships in the miles repository; this example does not add or change any patch.
 - One trn2.3xlarge: the trainer and the engine share one device, two logical cores each. Multi-node and trn2.48xlarge are not covered.
-- The GSM8K parquet files are downloaded from `openai/gsm8k`, and Qwen/Qwen3-0.6B by the launcher, without a pinned revision. The image is referenced by the tag you build; the digest that ran is recorded under `images` in the result file. Tracked in #25.
+- The image is referenced by the tag you build; the digest that ran is recorded under `images` in the result file.
 - The checks are read from the trainer's log: `weights_synced_every_rollout` shows that miles logged a weight-update time for every rollout, not that the engine's weights were compared with the trainer's, and the result file does not record the device of the trainer or the engine. Tracked in #26.
 
 ## Verified environment

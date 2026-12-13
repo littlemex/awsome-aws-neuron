@@ -7,73 +7,87 @@
 | `rollout` | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` | 1 | `areal.engine.vllm_ext.areal_vllm_server` |
 | `trainer` | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` | 1 | `PPOTrainer` (GRPO, FSDP) |
 
-It is a smoke test: two training steps of two prompts with four samples each and 256 response tokens, with one weight update into the server after every step.
+It is a smoke test: two training steps of two prompts with four samples each and 256 response tokens, with one weight update into the server after every step. Qwen3's thinking mode is off, as in AReaL's recipe, so that the answers fit in 256 tokens and the GSM8K reward differs between samples.
 
 | File | Purpose |
 |---|---|
-| `run.sh` | Creates the ConfigMap, starts the Job, waits for it and prints the per-step metrics |
+| `run.sh` | Runs the Job on the current `kubectl` context and writes the result file |
 | `setup.sh` | Clones AReaL at `792554ff`, applies the patch and installs AReaL into the container, keeping the container's torch, vLLM and Ray |
 | `patches/areal-neuron.patch` | The Neuron changes to AReaL (see below) |
 | `rollout.sh`, `trainer.sh` | The two containers' entry points |
-| `gsm8k_rlvr.py` | AReaL's GSM8K GRPO entry point with the GSM8K reward |
+| `gsm8k_rlvr.py` | AReaL's GSM8K GRPO entry point with the GSM8K reward, with Qwen3's thinking off and [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) at a pinned revision |
+| `areal_result.py` | Reads the trainer's and the rollout server's logs and writes the result file |
 | `kubernetes/grpo-areal-job.yaml` | The Job |
 
 ## What the patch changes
 
 | Change | Files | Why |
 |---|---|---|
-| A `neuron` platform | `areal/infra/platforms/neuron.py`, `__init__.py` | AReaL selects its device through a platform object; it has CUDA, NPU and CPU platforms only |
-| vLLM 0.32 imports and pause API | `areal/engine/vllm_ext/areal_vllm_server.py` | vLLM Neuron ships vLLM 0.32, where the server helpers moved and `pause_generation` takes `mode` |
-| Disk weight reload for vLLM Neuron | `areal/engine/vllm_ext/vllm_worker_extension.py` | vLLM Neuron loads a checkpoint once into a compiled model; the extension loads the new checkpoint into a host-side copy and copies it into the live model |
+| A `neuron` platform | `areal/infra/platforms/neuron.py`, `__init__.py` | AReaL selects its device through a platform object and has no Neuron platform |
+| vLLM 0.32 imports and pause API | `areal/engine/vllm_ext/areal_vllm_server.py` | vLLM Neuron ships vLLM 0.32, where the server helpers moved, `pause_generation` takes `mode`, and the app is built in `launchers.api_server.entry`, so AReaL's `build_app` is installed there too |
+| `AREAL_VLLM_PAUSE_CLEAR_CACHE=0` turns off the cache resets on pause | `areal/engine/vllm_ext/areal_vllm_server.py` | vLLM Neuron's worker does not implement them; `rollout.sh` sets it |
+| No barrier in `sync()` with one worker | `areal/engine/vllm_ext/vllm_worker_extension.py` | A single worker has nothing to wait for, and the barrier fails on vLLM Neuron. It changes the behaviour on every platform only when there is one worker |
+| Disk weight reload for vLLM Neuron | `areal/engine/vllm_ext/vllm_worker_extension.py` | vLLM Neuron loads a checkpoint once into a compiled model; the extension loads the new checkpoint into a host-side copy and copies every loaded tensor into the live model's storage, failing when one has no match, and logs how many tensors changed |
 | No `torch.compile` for the log-prob helpers on Neuron | `areal/utils/functional/vocab_parallel.py` | The `neuron` device has no inductor backend |
 
 The patch is a modification of AReaL and stays under AReaL's Apache-2.0 license. It is not yet proposed to AReaL; the proposal is tracked in [#12](https://github.com/littlemex/awsome-aws-neuron/issues/12) and [#11](https://github.com/littlemex/awsome-aws-neuron/issues/11).
 
 ## Prerequisites
 
-- An Amazon EKS cluster with a Trainium node group, for example from [`architectures/amazon-eks`](../../../architectures/amazon-eks/), and `kubectl` pointing at it. Two free NeuronCores on one trn2 node are enough.
-- Outbound internet access from the nodes, to clone AReaL, install packages from PyPI and download [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) (Apache-2.0) from Hugging Face.
+- An Amazon EKS cluster with a Trainium node group, for example from [`architectures/amazon-eks`](../../../architectures/amazon-eks/), and `kubectl` pointing at it.
+- The node group advertises the `aws.amazon.com/neuroncore` resource (Neuron device plugin); each side requests one NeuronCore and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint. One trn2.3xlarge has four.
+- The node's NeuronCore 0 is not used by another workload. vLLM Neuron does not accept `NEURON_RT_VISIBLE_CORES` and always runs on the first NeuronCore of the device (see Known limits).
+- Outbound internet access from the nodes, to clone AReaL, install packages from PyPI and download [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) (Apache-2.0) and [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) from Hugging Face, both at pinned revisions.
+- With no Trainium node (outside a Capacity Block window, or after a Spot interruption) the pod stays `Pending` and `run.sh` ends as not passed at its timeout; look at `kubectl describe pod -l job-name=grpo-areal`.
 
 ## Run on Amazon EKS
 
+`run.sh` creates the ConfigMap with the scripts, applies the manifest on the current `kubectl` context, waits for the Job, and writes `grpo-areal-result.json` and the logs of every container to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). `RESULT_DIR` defaults to `~/awsome-aws-neuron-results`; keep it outside the checkout, because `run.sh` refuses to run on uncommitted changes.
+
 ```bash
+export RESULT_DIR=$HOME/awsome-aws-neuron-results
 git clone https://github.com/littlemex/awsome-aws-neuron.git
 cd awsome-aws-neuron/examples/training/grpo-areal
-./run.sh --delete
+./run.sh
 ```
 
-`run.sh` takes about 20 minutes; most of it is package installation and the Neuron compilation on the first step. Without `--delete` it leaves the Job and the ConfigMap in place for inspection. A run that worked prints the two steps and ends with:
+A run takes about 25 minutes; most of it is package installation and the Neuron compilation of the first step. The result file ends with the example's checks:
 
-```text
-[TRAINER] rollout server is up
-Train step 1/3736 done.
-ppo_actor/task_reward/avg                       │  3.7500e-01
-timeperf/update_weights                                      │  2.7800e+00
-Train step 2/3736 done.
-ppo_actor/task_reward/avg                       │  5.0000e-01
-timeperf/update_weights                                      │  2.6759e+00
-[TRAINER] exit 0
-[OK] AReaL GRPO finished
+```json
+<<FILL areal checks>>
 ```
 
-The step count reads 3736 because AReaL reports the steps of a full epoch; `total_train_steps=2` stops it after two. The run shows that rollout, training and the weight update complete, not that the policy improves.
+| Check | What it shows |
+|---|---|
+| `all_steps_ran` | The trainer logged both steps |
+| `gradient_finite` | Every step logged a finite gradient norm |
+| `gradient_nonzero_once` | At least one step had a non-zero gradient norm. A step whose groups all got equal rewards has no advantage, so a zero in one step is correct |
+| `engine_loaded_every_step` | The rollout engine copied new weights into the model it serves at least once per step, the same number of tensors each time. The copy fails, instead of skipping, when a loaded tensor has no tensor of the same name and shape in the served model |
+| `engine_weights_changed` | At least one of those updates changed a tensor, so the engine served weights the trainer had updated |
+| `scripts_match_checkout` | The pod ran the files of the checkout |
+
+<<FILL areal sample>>
+
+The run shows that rollout, training and the weight update into the engine complete on Trainium, not that the policy improves.
 
 ## Remove
 
+`run.sh` deletes the Job and the ConfigMap when it ends. With `KEEP=1 ./run.sh` it keeps them for inspection; remove them afterwards with:
+
 ```bash
-kubectl delete job grpo-areal --ignore-not-found
-kubectl delete configmap grpo-areal-scripts --ignore-not-found
+kubectl delete job grpo-areal
+kubectl delete configmap grpo-areal-scripts
 ```
 
 ## Known limits
 
-- vLLM Neuron does not accept `NEURON_RT_VISIBLE_CORES` and always runs on the first NeuronCore of the device. `rollout.sh` records the core the device plugin gave the rollout container, and `trainer.sh` uses that core instead when the plugin gave the trainer core 0. If the plugin gives the pod neither core 0, the rollout still runs on core 0 and the trainer prints a warning; the run then fails only if another workload on the node uses core 0.
+- vLLM Neuron does not accept `NEURON_RT_VISIBLE_CORES` and always runs on the first NeuronCore of the device. `rollout.sh` records the core the device plugin gave the rollout container, and `trainer.sh` uses that core instead when the plugin gave the trainer core 0. If the plugin gives the pod neither core 0, the rollout still runs on core 0, outside the pod's allocation, and the trainer prints a warning; the run then fails when another workload on the node uses core 0, which is why it is a prerequisite.
 - The weight update can be requested before the trainer has finished writing the checkpoint. The server then answers 400 ("No .safetensors files found") and AReaL's retry succeeds on a later attempt.
 - AReaL declares Python below 3.13; the Neuron containers use Python 3.14, so `setup.sh` installs AReaL with `--ignore-requires-python`.
+- The recipe file is AReaL's `gsm8k_grpo_cpu.yaml`, which has the small-batch settings; the device comes from the platform, and `setup.sh` stops when the trainer's platform is not `neuron`.
 - One trn2.3xlarge and one NeuronCore per side. Tensor parallelism, multi-node and trn2.48xlarge are not covered.
 
 ## Verified environment
 
-| Date | Neuron SDK | Instance | Orchestrator | Images | Result | Verified in |
-|---|---|---|---|---|---|---|
-| 2026-12-13 | 2.34.0 | trn2.3xlarge, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-…-sdk2.34.0`, `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-…-sdk2.34.0` | 2 steps, weight update 2.78 s and 2.68 s | #17 |
+<<FILL areal verified>>
+
