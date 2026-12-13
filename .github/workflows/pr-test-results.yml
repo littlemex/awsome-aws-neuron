@@ -1,0 +1,40 @@
+name: PR Test Results
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  test-results:
+    name: Reproducible Test Results
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout PR Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      # The checker comes from the base branch, so a pull request cannot loosen the check that judges it.
+      - name: Checkout the checker from the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          sparse-checkout: .github/scripts
+
+      - name: Check the Test Plan and the result files in the description
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          checker=base/.github/scripts/check_test_results.py
+          [ -f "$checker" ] || checker=.github/scripts/check_test_results.py
+          python3 "$checker" "$BASE_SHA" "$HEAD_SHA"

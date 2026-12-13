@@ -76,8 +76,8 @@ not pad a focused fix to make it look substantive.
     `awslabs/awsome-distributed-ai`.
   - How the change was verified, proportionate to the change:
     - **New or functionally changed example**: an end-to-end run on
-          the target Neuron hardware — instance types and scale used — with
-          relevant command output or logs under `## Test Results`, and an
+          the target Neuron hardware, recorded as described in
+          [Reproducible test results](#reproducible-test-results), and an
           updated verified-environment table row. Running this e2e
           verification is the PR author's responsibility.
     - **Small functional fix**: verification proportionate to the
@@ -88,6 +88,48 @@ not pad a focused fix to make it look substantive.
   - Evidence logs pasted into an issue or PR **must** be redacted first:
     no 12-digit AWS account IDs, no `arn:aws:...` with an account ID, no
     EC2 Capacity Reservation IDs (`cr-...`), no IP addresses.
+
+### Reproducible test results
+
+Anyone must be able to repeat a pull request's verification by setting
+environment variables and pasting one block, and the evidence must show that
+the code of the pull request is what ran.
+
+- **One entry point per example.** Every example has a `run.sh` that runs it
+  end to end on the current `kubectl` context. Its header lists the
+  environment variables it reads; nothing else is edited by hand. It ends by
+  writing a result file, `<job>-result.json`, through
+  [`examples/common/run_example.py`](./examples/common/run_example.py), and
+  exits non-zero unless the run passed.
+- **The result file is the evidence, not the log.** It is a few dozen lines:
+  the git commit and whether the example's files were committed
+  (`tree_clean`), the instance type, capacity type, image digests and
+  Kubernetes version, the example's own checks (for a training example:
+  the device is a Neuron device, every step ran, the gradient is finite and
+  non-zero, the weights moved), whether the scripts the pod ran have the
+  SHA-256 of the files in the checkout, and `passed`. The full log is
+  written beside it and is not pasted.
+- **`## Test Plan` is one copy-paste block.** Environment-specific values
+  appear only as `export` lines at the top; then `git clone`, `git checkout`
+  of the tested commit, every `run.sh`, and cleanup. Steps the reader must
+  do once (building an image, creating the cluster) are part of the block or
+  linked to the README section that has them.
+- **`## Test Results` holds the result files verbatim**, one `json` block
+  per example. A change to anything but Markdown in the example directory
+  or in `examples/common` after the tested commit invalidates its result;
+  run it again and replace the block.
+- **The result file is self-reported.** Paste it as `run.sh` wrote it; do
+  not write or edit one by hand, and do not paste the result of another
+  commit. Paste the result file, not the terminal output: an `export` line
+  can hold an account ID, and the default EKS context name is an ARN. If an
+  example cannot be run, leave Test Results empty and ask a maintainer for
+  the `test-results-exempt` label, with the reason.
+- The workflow `.github/workflows/pr-test-results.yml`, taken from the base
+  branch, checks what git can confirm on every pull request and when its
+  description or labels change: the Test Plan checks out the tested commit
+  and runs every changed example's `run.sh`, every result file passed at
+  that commit, and nothing but Markdown changed since. The ways a result can
+  still pass by mistake are tracked in #29.
 
 ### Model-support rule
 
