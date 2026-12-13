@@ -60,7 +60,7 @@ the single word: docs-only
 
 <!-- If adding or updating an example, ensure it follows the expected layout below. -->
 
-```
+```text
 examples/
 └── <category>/                 # training, use-cases, or inference
     └── <name>/                 # e.g. nxd-training, trn-llm-finetune, vllm/<sample>
