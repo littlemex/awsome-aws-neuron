@@ -40,7 +40,7 @@ what actually exists today — not what is planned.
 | `examples/use-cases/` | Planned |
 | `micro-benchmarks/` | Planned |
 | `validation/` | Planned |
-| `observability/` | Planned |
+| [`observability/neuron-observer`](./observability/neuron-observer) — Neuron Observer metrics in Prometheus and Grafana on Amazon EKS | In progress |
 
 ## Repository Layout
 

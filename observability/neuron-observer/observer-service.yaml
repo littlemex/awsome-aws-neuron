@@ -1,0 +1,20 @@
+# Gives the Neuron Observer daemon pods a Service, which is what the in-cluster Prometheus of
+# awslabs/awsome-distributed-ai observability/prometheus-grafana/eks-in-cluster discovers: a Service labelled
+# awsome-distributed-ai/scrape with the monitoring namespace as value and a port named "metrics".
+# The daemon runs with hostNetwork and serves /metrics on its API port (7001 by default).
+apiVersion: v1
+kind: Service
+metadata:
+  name: neuron-observer-metrics
+  namespace: neuron-observer
+  labels:
+    app.kubernetes.io/name: neuron-observer
+    awsome-distributed-ai/scrape: in-cluster-monitoring
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: neuron-observer
+  ports:
+    - name: metrics
+      port: 7001
+      targetPort: 7001
