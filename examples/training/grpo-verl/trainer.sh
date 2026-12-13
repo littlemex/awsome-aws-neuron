@@ -3,12 +3,15 @@
 # FSDP2 actor on the neuron device.
 set -uo pipefail
 bash /opt/grpo/setup.sh trainer || exit 1
+# Reads ray status once and then searches it: with pipefail, "ray status | grep -q" can fail when grep exits first.
+ray_has() { local out; out=$(ray status "${@:2}" 2>/dev/null) || return 1; grep -q "$1" <<<"$out"; }
 for i in $(seq 1 120); do
-  ray status --address="${RAY_HEAD}:6379" 2>/dev/null | grep -q rollout_node && break
+  ray_has rollout_node --address="${RAY_HEAD}:6379" && break
   [ "$i" = 120 ] && { echo "[TRAINER] the rollout pod did not start a Ray head within 30 minutes"; exit 1; }
   sleep 15
 done
-rollout_core=$(ray status --address="${RAY_HEAD}:6379" | grep -oE 'rollout_core_[0-9]+' | head -1)
+status_out=$(ray status --address="${RAY_HEAD}:6379")
+rollout_core=$(grep -oE 'rollout_core_[0-9]+' <<<"$status_out" | head -1)
 rollout_core=${rollout_core#rollout_core_}
 [[ $rollout_core =~ ^[0-9]+$ ]] || { echo "[TRAINER] the rollout pod did not publish its NeuronCore"; exit 1; }
 # The rollout always runs on core 0 (see rollout.sh). If the device plugin gave this pod core 0,

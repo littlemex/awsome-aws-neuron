@@ -15,10 +15,10 @@ index ff72a2f..5232c68 100644
  
 diff --git a/verl/checkpoint_engine/ray_host_checkpoint_engine.py b/verl/checkpoint_engine/ray_host_checkpoint_engine.py
 new file mode 100644
-index 0000000..c3662de
+index 0000000..46fc329
 --- /dev/null
 +++ b/verl/checkpoint_engine/ray_host_checkpoint_engine.py
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,117 @@
 +# Copyright 2026 Amazon.com, Inc. or its affiliates. All rights reserved.
 +#
 +# Licensed under the Apache License, Version 2.0 (the "License");
@@ -41,7 +41,9 @@ index 0000000..c3662de
 +The cost is one host copy and one object-store transfer per sync, which makes
 +this backend a portable baseline rather than the fastest path.
 +
-+Only the latest snapshot is kept: publishing version ``v`` drops older ones.
++Only the latest snapshot is kept: publishing version ``v`` drops older ones, so a
++reader that waits for an older version fails after ``GET_TIMEOUT_S`` instead of
++waiting forever.
 +"""
 +
 +import asyncio
@@ -52,6 +54,8 @@ index 0000000..c3662de
 +import torch
 +
 +from .base import CheckpointEngine, CheckpointEngineRegistry
++
++GET_TIMEOUT_S = 1800
 +
 +
 +@ray.remote(num_cpus=0)
@@ -69,7 +73,16 @@ index 0000000..c3662de
 +
 +    async def get(self, version) -> list[tuple[str, torch.Tensor]]:
 +        async with self._published:
-+            await self._published.wait_for(lambda: self._snapshot is not None and self._version == version)
++            try:
++                await asyncio.wait_for(
++                    self._published.wait_for(lambda: self._snapshot is not None and self._version == version),
++                    GET_TIMEOUT_S,
++                )
++            except asyncio.TimeoutError:
++                raise RuntimeError(
++                    f"weight snapshot version {version} was not published within {GET_TIMEOUT_S} s "
++                    f"(latest: {self._version})"
++                ) from None
 +            return self._snapshot
 +
 +
@@ -374,10 +387,10 @@ index c66b241..ebf6667 100644
      The only difference between critic and actor is how the raw model output is processed
 diff --git a/verl/workers/rollout/vllm/utils/neuron_worker_extension.py b/verl/workers/rollout/vllm/utils/neuron_worker_extension.py
 new file mode 100644
-index 0000000..1f8154b
+index 0000000..fbb648c
 --- /dev/null
 +++ b/verl/workers/rollout/vllm/utils/neuron_worker_extension.py
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,130 @@
 +# Copyright 2026 Amazon.com, Inc. or its affiliates. All rights reserved.
 +#
 +# Licensed under the Apache License, Version 2.0 (the "License");
@@ -429,7 +442,9 @@ index 0000000..1f8154b
 +
 +    def monkey_patch_model(self, vocab_size: int, banned_token_ids: Optional[list[int]] = None):
 +        # The Neuron model computes logits inside its compiled graph; there is no
-+        # Python compute_logits to patch.
++        # Python compute_logits to patch, so banned tokens cannot be masked.
++        if banned_token_ids:
++            logger.warning("vLLM Neuron cannot mask banned_token_ids; %d tokens stay sampleable", len(banned_token_ids))
 +        return None
 +
 +    def reset_encoder_cache(self) -> None:
