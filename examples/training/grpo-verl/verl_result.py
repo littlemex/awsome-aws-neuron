@@ -26,8 +26,10 @@ NUMBER = r"([-+]?(?:[0-9.]+(?:[eE][-+]?[0-9]+)?|nan|inf))"
 def main() -> None:
     log, want, out = open(sys.argv[1], errors="replace").read(), int(sys.argv[2]), sys.argv[3]
     engine_log = log
+    # The engine's log handler may wrap long lines, so whitespace is collapsed before matching.
     updates = [tuple(int(x) for x in m) for m in re.findall(
-        r"Neuron weight update: copied (\d+) tensors \((\d+) left on meta\), (\d+) changed", engine_log)]
+        r"Neuron weight update: copied (\d+) tensors \((\d+) left on meta\), (\d+) changed",
+        re.sub(r"\s+", " ", engine_log))]
     lines = {}
     for m in re.finditer(r"step:(\d+) - .*", log):
         lines[int(m.group(1))] = lines.get(int(m.group(1)), "") + m.group(0) + "\n"

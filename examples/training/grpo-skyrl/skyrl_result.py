@@ -27,8 +27,10 @@ def floats(key: str, text: str) -> list:
 def main() -> None:
     log, engine_log = (open(f, errors="replace").read() for f in sys.argv[1:3])
     want, out = int(sys.argv[3]), sys.argv[4]
+    # The engine's log handler may wrap long lines, so whitespace is collapsed before matching.
     updates = [tuple(int(x) for x in m) for m in re.findall(
-        r"Neuron weight update: copied (\d+) tensors \((\d+) left on meta\), (\d+) changed", engine_log)]
+        r"Neuron weight update: copied (\d+) tensors \((\d+) left on meta\), (\d+) changed",
+        re.sub(r"\s+", " ", engine_log))]
     steps = sorted({int(n) for n in re.findall(r"'trainer/global_step': (\d+)", log)})
     grad_norms = floats("grad_norm", log)
     syncs = floats("timing/sync_weights", log)
