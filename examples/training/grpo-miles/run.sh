@@ -5,5 +5,5 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 exec python3 ../../common/run_example.py --job-file kubernetes/grpo-miles-job.yaml --configmap grpo-miles-launch \
-  --file run_qwen3_0p6b_trn2.py --file prepare_gsm8k.py --file miles_result.py \
+  --file run_qwen3_0p6b_trn2.py --file prepare_gsm8k.py --file miles_result.py --file digits_reward.py \
   --placeholder MILES_NEURON_IMAGE --timeout 5400

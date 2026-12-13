@@ -69,7 +69,7 @@ kubectl delete configmap grpo-trl-scripts
 
 ## Known limits
 
-- TRL 1.20.0 loads a model given by path with `device_map="auto"` on any device other than the CPU or MPS ([`create_model_from_path`](https://github.com/huggingface/trl/blob/v1.20.0/trl/trainer/utils.py#L1445-L1446)). On a trn2.3xlarge that spreads the model over all four logical NeuronCores, and gradient clipping across them fails at execution (`aten::_foreach_mul_.Tensor`, or `aten::mul_.Tensor` with `foreach=False`). The script sets `device_map=None`, which keeps the model on one NeuronCore.
+- TRL 1.20.0 loads a model given by path with `device_map="auto"` on any device other than the CPU or MPS ([`create_model_from_path`](https://github.com/huggingface/trl/blob/v1.20.0/trl/trainer/utils.py#L1445-L1446)). On a trn2.3xlarge that spreads the model over all four logical NeuronCores, and gradient clipping across them fails with `NRT Execution error occurred on Neuron for operation=aten::_foreach_mul_.Tensor` (with `foreach=False`, the same error names `aten::mul_.Tensor`). The script sets `device_map=None`, which keeps the model on one NeuronCore.
 - vLLM generation (`use_vllm=True`) was not tried in this example.
 - The first step compiles every graph and dominates a short run.
 - The GSM8K parquet files are downloaded from `openai/gsm8k` without a pinned revision. The container image is referenced by tag; the digest that ran is recorded under `images` in the result file. Tracked in #25.

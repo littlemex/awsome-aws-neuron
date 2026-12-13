@@ -9,6 +9,8 @@ Every example's `run.sh` calls [`run_example.py`](./run_example.py), so every ru
 
 ## Use
 
+The machine that runs `run.sh` needs Python 3 (standard library only), `git` and `kubectl`. The Job runs in `NAMESPACE`, or in the namespace of the `kubectl` context when it is not set.
+
 ```bash
 export KUBE_CONTEXT=$(kubectl config current-context)
 export RESULT_DIR=$PWD/results
@@ -26,7 +28,7 @@ examples/training/grpo-pytorch/run.sh
 | `node`, `images`, `kubernetes` | Instance type and capacity type of the node, the image digests the pod ran (a private ECR registry is shown as `<private-ecr>`), and the Kubernetes server version |
 | `packages` | Versions of the packages that decide whether the run reproduces, as installed in the pod |
 | example-specific fields | For a training example: the device and the metrics of every step |
-| `checks` | The example's own checks, plus `scripts_match_checkout`: every script the pod ran has the SHA-256 listed in `scripts_sha256` |
+| `checks` | The example's own checks, plus `scripts_match_checkout`: the SHA-256 that the pod computed for every script it was given equals the SHA-256 of that file in the checkout, which is listed in `scripts_sha256` |
 | `passed` | `job_succeeded`, a `[RESULT]` line was found, and every check is true |
 
 The result file holds no node name, IP address or account ID. The full log is written beside it as `<job>-<time>.log` and is not meant to be pasted.

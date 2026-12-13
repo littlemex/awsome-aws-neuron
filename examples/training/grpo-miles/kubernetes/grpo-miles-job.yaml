@@ -29,7 +29,7 @@ spec:
             privileged: true
           env:
             - name: PYTHONPATH
-              value: /root/miles
+              value: /root/miles:/opt/launch
             - name: RUN_ID
               value: grpo-miles-smoke
             - name: ENGINE_TP_SIZE

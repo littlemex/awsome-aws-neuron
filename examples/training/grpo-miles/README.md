@@ -13,6 +13,7 @@ It is a smoke test: two rollouts of two prompts with two samples each and 64 res
 |---|---|
 | `run_qwen3_0p6b_trn2.py` | Sets the model ([Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B), Apache-2.0), the core split and a smoke recipe on top of miles' `scripts/trainium/torchtitan_launch.py`: it sets that module's `ENGINE_TP_SIZE` and adds a `smoke` entry to its `_RECIPES` at import, and changes no file of miles |
 | `prepare_gsm8k.py` | Builds `{messages, label}` parquet files from [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT), the layout miles' math reward reads |
+| `digits_reward.py` | A smoke-test reward, the share of digit characters in the response, given to miles with `--custom-rm-path` |
 | `miles_result.py` | Reads the trainer's log in the pod and writes the result of the run: rollouts, gradient norms and weight-sync times, with the checks |
 | `run.sh` | Runs the Job with the image from `MILES_NEURON_IMAGE` on the current `kubectl` context and writes the result file |
 | `kubernetes/grpo-miles-job.yaml` | A Job that prepares the model and data, starts the engine, waits for it to be healthy, and runs the trainer against it |
@@ -24,7 +25,7 @@ It is a smoke test: two rollouts of two prompts with two samples each and 64 res
 - The node group advertises the `aws.amazon.com/neuron` resource (Neuron device plugin); the Job requests one device and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint.
 - The pod downloads the model and the dataset, so it needs outbound access to the Hugging Face Hub.
 - With no Trainium node (outside a Capacity Block window, or after a Spot interruption) the pod stays `Pending` and `run.sh` ends as not passed at its timeout; look at `kubectl describe pod -l job-name=grpo-miles`.
-- The Job runs one privileged container (it raises its own memlock limit; see #23), so the namespace must admit privileged pods. It requests 10 CPUs and 110 GiB of memory, mounts a 32 GiB memory-backed `/dev/shm`, and uses up to 100 GiB of ephemeral storage; a trn2.3xlarge has 128 GiB of memory.
+- The Job runs one privileged container (it raises its own memlock limit; see #23), so the namespace must admit privileged pods. It requests 10 CPUs and 110 GiB of memory, mounts a 32 GiB memory-backed `/dev/shm`, and uses up to 100 GiB of ephemeral storage. The verified trn2.3xlarge node had 11.9 CPUs, about 124 GiB of memory and about 179 GiB of ephemeral storage allocatable.
 
 ## Build the image
 
@@ -67,7 +68,7 @@ update_weights_time': 1.552328109741211
 [DONE] miles GRPO finished 2 rollouts
 ```
 
-A reward of 0 is expected: 64 tokens are too few for a boxed answer. The run shows that rollout, training and weight sync complete, not that the policy improves.
+The launcher replaces miles' GSM8K reward with `digits_reward.py`. At 64 tokens a 0.6B model almost never writes a boxed answer, so the GSM8K reward is 0 for every sample, the group-relative advantage is 0, and the policy gradient is exactly 0 (`train/grad_norm` 0.0). The share of digit characters differs between the samples of a group, so the gradient is not zero and the weights move. The run shows that rollout, training and weight sync complete, not that the policy improves.
 
 ## Remove
 
@@ -80,11 +81,11 @@ kubectl delete configmap grpo-miles-launch
 
 ## Known limits
 
-- miles' Dockerfile at this commit builds on the sglang-neuron container for Neuron SDK 2.33.0, so this example runs on 2.33 while the other examples in this directory run on 2.34.
+- miles' Dockerfile at this commit builds on [`pytorch-inference-sglang-neuron:v0.1.0-neuron-py314-sdk-2.33.0-ubuntu26.04`](https://github.com/radixark/miles/blob/daa739af0fe31a6f28aa5c503161f274d36e7d85/docker/Dockerfile.neuron#L8), so this example runs on 2.33 while the other examples in this directory run on 2.34.
 - miles' Trainium path patches sglang-neuron's weight sync at build time with a patch that ships in the miles repository; this example does not add or change any patch.
 - One trn2.3xlarge: the trainer and the engine share one device, two logical cores each. Multi-node and trn2.48xlarge are not covered.
-- The GSM8K parquet files are downloaded from `openai/gsm8k`, and Qwen/Qwen3-0.6B by the launcher, without a pinned revision. Tracked in #25.
-- miles' GSM8K reward is 0 for every sample at 64 tokens, so the group-relative advantage is 0; the checks show that the backward pass, the optimizer step and the weight sync ran, not that a reward signal reached the weights. They are read from the trainer's log: `weights_synced_every_rollout` shows that miles logged a weight-update time for every rollout, not that the engine's weights were compared with the trainer's, and the result file does not record the device of the trainer or the engine. Tracked in #26.
+- The GSM8K parquet files are downloaded from `openai/gsm8k`, and Qwen/Qwen3-0.6B by the launcher, without a pinned revision. The image is referenced by the tag you build; the digest that ran is recorded under `images` in the result file. Tracked in #25.
+- The checks are read from the trainer's log: `weights_synced_every_rollout` shows that miles logged a weight-update time for every rollout, not that the engine's weights were compared with the trainer's, and the result file does not record the device of the trainer or the engine. Tracked in #26.
 
 ## Verified environment
 
