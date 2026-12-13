@@ -16,7 +16,8 @@ cd /opt/SkyRL
 python3 -m skyrl.backends.skyrl_train.inference_servers.vllm_server_actor --model /work/model \
   --host 127.0.0.1 --port 8001 --max-model-len 1024 --max-num-seqs 8 --tensor-parallel-size 1 \
   --no-enable-prefix-caching --weight-transfer-config '{"backend": "delta"}' \
-  --worker-extension-cls skyrl.backends.skyrl_train.inference_servers.neuron_worker_wrap.NeuronInferenceWorkerWrap &
+  --worker-extension-cls skyrl.backends.skyrl_train.inference_servers.neuron_worker_wrap.NeuronInferenceWorkerWrap \
+  > >(tee /work/rollout.log) 2>&1 &
 server=$!
 until [ -f /work/trainer.done ]; do
   kill -0 "$server" 2>/dev/null || { echo "[ROLLOUT] server exited"; exit 1; }

@@ -30,6 +30,7 @@ python3 -m skyrl.train.entrypoints.main_base \
   trainer.eval_before_train=false trainer.eval_interval=-1 trainer.ckpt_interval=100 \
   trainer.max_prompt_length=512 generator.sampling_params.max_generate_length=256 \
   generator.n_samples_per_prompt=4 environment.env_class=gsm8k generator.sampling_params.logprobs=null \
+  generator.chat_template_kwargs.enable_thinking=false \
   generator.inference_engine.run_engines_locally=false \
   generator.inference_engine.external_proxy_url=http://127.0.0.1:8001 \
   "generator.inference_engine.external_server_urls=['http://127.0.0.1:8001']" \
@@ -38,8 +39,10 @@ python3 -m skyrl.train.entrypoints.main_base \
   generator.inference_engine.delta_weight_sync.sync_dir=/work/delta \
   generator.inference_engine.delta_weight_sync.local_checkpoint_dir=/work/delta-ckpt \
   trainer.logger=console trainer.project_name=neuron trainer.run_name=gsm8k-neuron \
-  trainer.resume_mode=null trainer.log_path=/work/skyrl-logs trainer.ckpt_path=/work/ckpt
-status=$?
+  trainer.resume_mode=null trainer.log_path=/work/skyrl-logs trainer.ckpt_path=/work/ckpt 2>&1 | tee /work/train.log
+status=${PIPESTATUS[0]}
 ray stop --force >/dev/null 2>&1
+python3 /opt/grpo/skyrl_result.py /work/train.log /work/rollout.log 2 /work/result.json
+python3 /opt/grpo/result_line.py /work/result.json /opt/grpo
 echo "[TRAINER] exit ${status}"
 exit "$status"

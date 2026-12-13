@@ -20,7 +20,7 @@ spec:
           effect: NoSchedule
       containers:
         - name: rollout
-          image: public.ecr.aws/neuron/pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04
+          image: public.ecr.aws/neuron/pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:5e6ce20def3edaef4001a3c682e7d3544aa3c533dd9ed60a9ccd35d51c0f8170
           command: ["bash", "/opt/grpo/rollout.sh"]
           env:
             - name: MODEL_REVISION
@@ -36,7 +36,7 @@ spec:
             - name: dshm
               mountPath: /dev/shm
         - name: trainer
-          image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04
+          image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8
           command: ["bash", "/opt/grpo/trainer.sh"]
           resources:
             limits:

@@ -1,0 +1,201 @@
+diff --git a/skyrl/backends/skyrl_train/inference_servers/neuron_worker_wrap.py b/skyrl/backends/skyrl_train/inference_servers/neuron_worker_wrap.py
+new file mode 100644
+index 0000000..bf0c475
+--- /dev/null
++++ b/skyrl/backends/skyrl_train/inference_servers/neuron_worker_wrap.py
+@@ -0,0 +1,120 @@
++"""Worker extension that gives vLLM Neuron's worker SkyRL's delta weight sync.
++
++vLLM's GPU worker implements the weight-transfer control plane
++(``init_weight_transfer_engine``, ``start_weight_update``, ``update_weights``,
++``finish_weight_update``) and SkyRL's ``NewInferenceWorkerWrap`` adds
++``fetch_weights`` on top of it. vLLM Neuron's worker has neither, and its
++models load a Hugging Face checkpoint only once, into a model built on the
++meta device.
++
++This extension implements the same five calls for the ``delta`` backend. The
++delta store keeps the current full checkpoint under ``<local_checkpoint_dir>/
++weights``. Each update loads that checkpoint into a host-side model of the
++same class and copies every tensor into the live model's storage, which keeps
++the compiled Neuron graphs valid.
++
++Use it with ``--worker-extension-cls
++skyrl.backends.skyrl_train.inference_servers.neuron_worker_wrap.NeuronInferenceWorkerWrap``
++and ``--weight-transfer-config '{"backend": "delta"}'``.
++"""
++
++from __future__ import annotations
++
++import time
++
++import torch
++from vllm.config import set_current_vllm_config
++from vllm.logger import init_logger
++
++logger = init_logger(__name__)
++
++
++class NeuronInferenceWorkerWrap:
++    """Mixed into vLLM Neuron's worker by ``--worker-extension-cls``."""
++
++    _skyrl_store = None
++    _skyrl_target_version = None
++
++    def init_weight_transfer_engine(self, init_info: dict) -> None:
++        from skyrl.backends.skyrl_train.weight_sync.delta.checkpoint import LocalCheckpointStore
++        from skyrl.backends.skyrl_train.weight_sync.delta.engine import DeltaTransferInitInfo
++
++        allowed = set(DeltaTransferInitInfo.__dataclass_fields__)
++        info = DeltaTransferInitInfo(**{k: v for k, v in init_info.items() if k in allowed})
++        self._skyrl_store = LocalCheckpointStore(
++            base_model_path=info.base_model_path,
++            local_checkpoint_dir=info.local_checkpoint_dir,
++            cloud_download_workers=info.cloud_download_workers,
++        )
++        logger.info("Initialized Neuron delta weight sync at %s", info.local_checkpoint_dir)
++
++    def fetch_weights(self, target_version: int, sync_dir: str | None = None, uri: str | None = None):
++        store = self._require_store()
++        t0 = time.perf_counter()
++        stats = store.fetch(target_version=target_version, sync_dir=sync_dir, uri=uri)
++        return {"status": "ok", "target_version": target_version, "stats": {**stats, "total_s": time.perf_counter() - t0}}
++
++    def start_weight_update(self) -> None:
++        self._require_store()
++
++    def update_weights(self, update_info: dict | list[dict]) -> None:
++        from skyrl.backends.skyrl_train.weight_sync.delta.engine import DeltaTransferUpdateInfo
++
++        if isinstance(update_info, list):
++            update_info = update_info[self.rank]
++        allowed = set(DeltaTransferUpdateInfo.__dataclass_fields__)
++        info = DeltaTransferUpdateInfo(**{k: v for k, v in update_info.items() if k in allowed})
++        store = self._require_store()
++        target_version = info.resolved_target_version
++        store.validate_ready(target_version)
++        t0 = time.perf_counter()
++        with set_current_vllm_config(self.model_runner.vllm_config):
++            copied, on_meta, changed = self._skyrl_copy_checkpoint_into_model(str(store._current_checkpoint_dir()))
++        logger.warning(
++            "Neuron weight update: copied %d tensors (%d left on meta), %d changed since the previous update; target_version=%s in %.3f s",
++            copied,
++            on_meta,
++            changed,
++            target_version,
++            time.perf_counter() - t0,
++        )
++
++    def finish_weight_update(self) -> None:
++        pass
++
++    def _require_store(self):
++        if self._skyrl_store is None:
++            raise RuntimeError("init_weight_transfer_engine has not been called")
++        return self._skyrl_store
++
++    def _skyrl_copy_checkpoint_into_model(self, checkpoint_dir: str) -> tuple:
++        runner = self.model_runner
++        live = getattr(runner.model, "_orig_mod", runner.model)
++        with torch.device("meta"):
++            fresh = type(live).from_configs(runner.vllm_config.model_config.hf_config, runner.neuron_config)
++        fresh.load_weights(checkpoint_dir, torch.device("cpu"), runner.vllm_config.load_config.download_dir)
++        return self._neuron_copy_loaded(fresh, live)
++
++    def _neuron_copy_loaded(self, fresh, live):
++        """Copies every tensor the checkpoint loaded into the live model's storage, in place.
++
++        A loaded tensor with no tensor of the same name and shape in the live model is an
++        error, not a skip: skipping it would leave the engine serving old weights. Tensors
++        the checkpoint does not hold stay on the meta device and are left alone. Returns
++        (copied, left on meta, changed since the previous update).
++        """
++        fresh_state, live_state = fresh.state_dict(), live.state_dict()
++        loaded = {n: t for n, t in fresh_state.items() if t.device.type != "meta"}
++        bad = [n for n, t in loaded.items() if n not in live_state or live_state[n].shape != t.shape]
++        if bad or not loaded:
++            raise RuntimeError(
++                f"weight update loaded {len(loaded)} tensors; {len(bad)} have no tensor of the "
++                f"same name and shape in the model: {bad[:5]}"
++            )
++        with torch.no_grad():
++            for name, tensor in loaded.items():
++                live_state[name].copy_(tensor.to(live_state[name].dtype))
++        previous = getattr(self, "_neuron_previous_weights", {})
++        changed = sum(1 for n, t in loaded.items() if n in previous and not torch.equal(previous[n], t))
++        self._neuron_previous_weights = loaded
++        return len(loaded), len(fresh_state) - len(loaded), changed
+diff --git a/skyrl/backends/skyrl_train/inference_servers/render_server.py b/skyrl/backends/skyrl_train/inference_servers/render_server.py
+index 79ddc58..8157a2c 100644
+--- a/skyrl/backends/skyrl_train/inference_servers/render_server.py
++++ b/skyrl/backends/skyrl_train/inference_servers/render_server.py
+@@ -76,7 +76,10 @@ def _run_render_server(model_path: str, port: int, log_file: Optional[str]) -> N
+     from vllm import envs
+     from vllm.config import DeviceConfig, VllmConfig
+     from vllm.engine.arg_utils import AsyncEngineArgs
+-    from vllm.entrypoints.common.cli_args import make_arg_parser
++    try:
++        from vllm.entrypoints.common.cli_args import make_arg_parser
++    except ImportError:  # vLLM < 0.33
++        from vllm.entrypoints.launchers.cli_args import make_arg_parser
+     from vllm.entrypoints.openai.api_server import (
+         build_and_serve_renderer,
+         setup_server,
+diff --git a/skyrl/backends/skyrl_train/inference_servers/utils.py b/skyrl/backends/skyrl_train/inference_servers/utils.py
+index 72737b1..bdb7b1b 100644
+--- a/skyrl/backends/skyrl_train/inference_servers/utils.py
++++ b/skyrl/backends/skyrl_train/inference_servers/utils.py
+@@ -262,7 +262,10 @@ def _base_vllm_cli_args(model_path: str, ie_cfg: InferenceEngineConfig, seed: in
+     role builders below add their own settings on top and apply ``engine_init_kwargs`` last.
+     """
+     from vllm import AsyncEngineArgs
+-    from vllm.entrypoints.common.cli_args import FrontendArgs
++    try:
++        from vllm.entrypoints.common.cli_args import FrontendArgs
++    except ImportError:  # vLLM < 0.33
++        from vllm.entrypoints.launchers.cli_args import FrontendArgs
+     from vllm.platforms import current_platform
+     from vllm.utils.argparse_utils import FlexibleArgumentParser
+ 
+diff --git a/skyrl/backends/skyrl_train/inference_servers/vllm_server_actor.py b/skyrl/backends/skyrl_train/inference_servers/vllm_server_actor.py
+index 44e7b14..7d00b4b 100644
+--- a/skyrl/backends/skyrl_train/inference_servers/vllm_server_actor.py
++++ b/skyrl/backends/skyrl_train/inference_servers/vllm_server_actor.py
+@@ -727,8 +727,11 @@ async def _build_and_serve_vllm_server(
+ 
+     # Initialize the engine (this loads the model - takes time)
+     engine_args = AsyncEngineArgs.from_cli_args(cli_args)
+-    # Standalone parsing can leave the CUDA worker class unresolved.
+-    if engine_args.worker_cls == "auto":
++    # Standalone parsing can leave the CUDA worker class unresolved. Other
++    # platforms (for example vLLM Neuron) resolve "auto" to their own worker.
++    from vllm.platforms import current_platform
++
++    if engine_args.worker_cls == "auto" and current_platform.is_cuda_alike():
+         engine_args.worker_cls = "vllm.v1.worker.gpu_worker.Worker"
+ 
+     stat_loggers = None
+@@ -790,7 +793,10 @@ def _build_standalone_cli_args(argv: Optional[List[str]] = None) -> Namespace:
+     ``--worker-extension-cls``, ...).
+     """
+     from vllm import AsyncEngineArgs as _AsyncEngineArgs
+-    from vllm.entrypoints.common.cli_args import FrontendArgs
++    try:
++        from vllm.entrypoints.common.cli_args import FrontendArgs
++    except ImportError:  # vLLM < 0.33
++        from vllm.entrypoints.launchers.cli_args import FrontendArgs
+     from vllm.platforms import current_platform
+     from vllm.utils.argparse_utils import FlexibleArgumentParser
+ 
+diff --git a/skyrl/backends/skyrl_train/utils/device.py b/skyrl/backends/skyrl_train/utils/device.py
+index 586c975..c065350 100644
+--- a/skyrl/backends/skyrl_train/utils/device.py
++++ b/skyrl/backends/skyrl_train/utils/device.py
+@@ -5,7 +5,7 @@
+ 
+ import torch
+ 
+-_ENABLED_TRAINING_ACCELERATORS = {"cuda", "xpu"}
++_ENABLED_TRAINING_ACCELERATORS = {"cuda", "xpu", "neuron"}
+ 
+ 
+ def device_type() -> str:

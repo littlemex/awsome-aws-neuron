@@ -22,6 +22,7 @@ from miles.utils.external_utils import command_utils
 L.ENGINE_TP_SIZE = int(os.environ.get("ENGINE_TP_SIZE", "2"))
 NUM_TRAINER_CORES = int(os.environ.get("NUM_TRAINER_CORES", "2"))
 SEQ_LENGTH = int(os.environ.get("SEQ_LENGTH", "2048"))
+MODEL_REVISION = os.environ.get("MODEL_REVISION", "c1899de289a04d12100db370d81485cdf75e47ca")
 
 # smoke: 2 rollouts of 2 prompts x 2 samples, 64 response tokens, one training batch of 4 per rollout.
 # Fields: num_rollout, rollout_batch_size, n_samples_per_prompt, max_response_len, global_batch_size.
@@ -46,7 +47,7 @@ app = typer.Typer()
 def _prepare(args: L.ScriptArgs) -> None:
     U = args.create_backend()
     U.exec_command_cpu(f"mkdir -p {args.model_dir} {args.data_dir}")
-    U.exec_command_cpu(f"hf download Qwen/{MODEL.name} --local-dir {args.model_dir}/{MODEL.name}")
+    U.exec_command_cpu(f"hf download Qwen/{MODEL.name} --revision {MODEL_REVISION} --local-dir {args.model_dir}/{MODEL.name}")
     # built from openai/gsm8k (MIT) by prepare_gsm8k.py, beside this file
     U.exec_command_cpu(f"python3 {Path(__file__).parent / 'prepare_gsm8k.py'} --out-dir {args.data_dir}/gsm8k")
 

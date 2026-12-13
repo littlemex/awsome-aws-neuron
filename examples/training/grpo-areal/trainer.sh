@@ -23,7 +23,9 @@ AREAL_SPMD_MODE=1 AREAL_LLM_SERVER_ADDRS=localhost:8000 torchrun --nnodes 1 --np
   actor.weight_update_mode=disk actor.gradient_checkpointing=false \
   train_dataset.batch_size=2 gconfig.n_samples=4 gconfig.max_new_tokens=256 gconfig.max_tokens=512 \
   actor.reward_norm.group_size=4 rollout.max_concurrent_rollouts=4 \
-  saver.freq_epochs=null evaluator.freq_epochs=null recover.freq_epochs=null
-status=$?
+  saver.freq_epochs=null evaluator.freq_epochs=null recover.freq_epochs=null 2>&1 | tee /work/train.log
+status=${PIPESTATUS[0]}
+python3 /opt/grpo/areal_result.py /work/train.log /work/rollout.log 2 /work/result.json
+python3 /opt/grpo/result_line.py /work/result.json /opt/grpo
 echo "[TRAINER] exit ${status}"
 exit "$status"

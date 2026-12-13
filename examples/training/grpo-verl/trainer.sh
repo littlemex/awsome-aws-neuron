@@ -23,7 +23,7 @@ python3 /opt/grpo/launch.py \
   trainer.v1.trainer_mode=separate_async trainer.v1.separate_async.watermark_batches=1 trainer.v1.separate_async.parameter_sync_step=2 \
   trainer.v1.sampler.max_off_policy_threshold=8 trainer.v1.sampler.max_off_policy_strategy=drop transfer_queue.enable=True \
   data.train_files=/work/data/gsm8k/train.parquet data.val_files=/work/data/gsm8k/test.parquet data.prompt_key=prompt \
-  data.truncation=left data.filter_overlong_prompts=True data.return_raw_chat=True data.max_prompt_length=512 data.max_response_length=256 \
+  data.truncation=left data.filter_overlong_prompts=True data.return_raw_chat=True +data.apply_chat_template_kwargs.enable_thinking=False data.max_prompt_length=512 data.max_response_length=256 \
   data.train_batch_size=2 data.gen_batch_size=1 data.dataloader_num_workers=0 \
   algorithm.adv_estimator=grpo algorithm.use_kl_in_reward=False \
   actor_rollout_ref.model.path=/work/model actor_rollout_ref.model.use_remove_padding=True actor_rollout_ref.model.enable_gradient_checkpointing=False \
@@ -47,8 +47,10 @@ python3 /opt/grpo/launch.py \
   trainer.nnodes=1 trainer.n_gpus_per_node=1 trainer.total_epochs=1 trainer.total_training_steps=2 \
   +ray_kwargs.ray_init.address=auto \
   +ray_kwargs.ray_init.runtime_env.env_vars.VERL_PLATFORM=aws \
-  "+ray_kwargs.ray_init.runtime_env.env_vars.VERL_POOL_NODE_RESOURCES='$VERL_POOL_NODE_RESOURCES'"
-status=$?
+  "+ray_kwargs.ray_init.runtime_env.env_vars.VERL_POOL_NODE_RESOURCES='$VERL_POOL_NODE_RESOURCES'" 2>&1 | tee /work/train.log
+status=${PIPESTATUS[0]}
 ray stop --force >/dev/null 2>&1
+python3 /opt/grpo/verl_result.py /work/train.log 2 /work/result.json
+python3 /opt/grpo/result_line.py /work/result.json /opt/grpo
 echo "[TRAINER] exit ${status}"
 exit "$status"

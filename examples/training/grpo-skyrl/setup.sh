@@ -2,8 +2,8 @@
 # Installs SkyRL with this example's Neuron patch into the running container.
 # Usage: setup.sh <rollout|trainer>. The container's own torch, vLLM and Ray versions are kept as constraints.
 set -euo pipefail
-SKYRL_REPO=${SKYRL_REPO:-https://github.com/NovaSky-AI/SkyRL.git}
-SKYRL_COMMIT=${SKYRL_COMMIT:-221519405c9870ad8aa8ad145e355eee24794a89}
+SKYRL_REPO=https://github.com/NovaSky-AI/SkyRL.git
+SKYRL_COMMIT=221519405c9870ad8aa8ad145e355eee24794a89
 
 pip freeze | grep -iE '^(torch|torch-neuronx|torch-xla|numpy|vllm|vllm-neuron|transformers|ray)==' > /tmp/constraints.txt
 git clone --quiet "$SKYRL_REPO" /opt/SkyRL
@@ -25,3 +25,5 @@ if [ "$1" = trainer ]; then
   python3 -c 'import skyrl.train.entrypoints.main_base, skyrl.backends.skyrl_train.workers.fsdp.fsdp_worker, skyrl.backends.skyrl_train.inference_servers.setup'
 fi
 python3 -c "from skyrl.backends.skyrl_train.utils.device import device_type; print(\"[SETUP] SkyRL device:\", device_type())"
+# The installed packages, for pinning them later.
+pip freeze | sed "s/^/[FREEZE $1] /"

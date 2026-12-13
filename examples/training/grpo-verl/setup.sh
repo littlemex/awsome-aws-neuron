@@ -2,8 +2,8 @@
 # Installs verl with this example's Neuron patch and downloads the model.
 # Usage: setup.sh <rollout|trainer>. The container's own torch, vLLM and Ray versions are kept as constraints.
 set -euo pipefail
-VERL_REPO=${VERL_REPO:-https://github.com/verl-project/verl.git}
-VERL_COMMIT=${VERL_COMMIT:-bb7ae42ac4a935d43973ac60b1470db97e08dc49}
+VERL_REPO=https://github.com/verl-project/verl.git
+VERL_COMMIT=bb7ae42ac4a935d43973ac60b1470db97e08dc49
 
 pip freeze | grep -iE '^(torch|torch-neuronx|torch-xla|numpy|vllm|vllm-neuron|ray)==' > /tmp/constraints.txt
 git clone --quiet "$VERL_REPO" /opt/verl
@@ -25,6 +25,13 @@ else
   python3 -c 'import verl.workers.rollout.vllm.utils.neuron_worker_extension'
 fi
 # Ray may place the data loader on either pod, so both pods prepare the dataset.
-python3 examples/data_preprocess/gsm8k.py --local_save_dir /work/data/gsm8k
+# verl's script loads openai/gsm8k without a revision; pin it by passing one to every load.
+python3 -c "
+import datasets, functools, runpy, sys
+datasets.load_dataset = functools.partial(datasets.load_dataset, revision='740312add88f781978c0658806c59bc2815b9866')
+sys.argv = ['gsm8k.py', '--local_save_dir', '/work/data/gsm8k']
+runpy.run_path('examples/data_preprocess/gsm8k.py', run_name='__main__')"
 python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-0.6B', revision='${MODEL_REVISION}', local_dir='/work/model')"
 echo "[SETUP] verl ready for the $1"
+# The installed packages, for pinning them later.
+pip freeze | sed "s/^/[FREEZE $1] /"

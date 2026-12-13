@@ -17,7 +17,7 @@ export AREAL_VLLM_PAUSE_CLEAR_CACHE=0
 cd /opt/AReaL
 python3 -m areal.engine.vllm_ext.areal_vllm_server --model /work/model \
   --worker-extension-cls areal.engine.vllm_ext.vllm_worker_extension.VLLMWorkerExtension \
-  --max-model-len 512 --max-num-seqs 4 --tensor-parallel-size 1 --port 8000 --no-enable-prefix-caching &
+  --max-model-len 512 --max-num-seqs 4 --tensor-parallel-size 1 --port 8000 --no-enable-prefix-caching > >(tee /work/rollout.log) 2>&1 &
 server=$!
 until [ -f /work/trainer.done ]; do
   kill -0 "$server" 2>/dev/null || { echo "[ROLLOUT] server exited"; exit 1; }

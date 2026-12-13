@@ -1,0 +1,49 @@
+"""Writes the result file of the AReaL run from the trainer's log, for ../../common/result_line.py.
+
+AReaL prints "Train step N/M done" after each step, followed by a table with one "name │ value" row per metric:
+'ppo_actor/update/grad_norm', 'timeperf/update_weights' (the time of the weight update into the rollout server) and
+'ppo_actor/task_reward/avg'. The checks ask for every step, a finite gradient norm at every step, a non-zero one at
+least once (a step whose groups all got equal rewards has no advantage, so a zero there is correct).
+
+The Neuron patch makes the rollout engine log "Neuron weight update: copied N tensors (M left on meta), K changed since
+the previous update" each time it copies new weights into the model it serves; the engine checks ask for one such
+update per step and for at least one update that changed a tensor.
+
+  python3 areal_result.py <train log> <rollout log> <number of steps> <result.json>
+"""
+
+import json
+import math
+import re
+import sys
+
+NUMBER = r"([-+]?(?:[0-9.]+(?:[eE][-+]?[0-9]+)?|nan|inf))"
+
+
+def floats(key: str, text: str) -> list:
+    return [float(v) for v in re.findall(rf"{re.escape(key)}\s*│\s*{NUMBER}", text)]
+
+
+def main() -> None:
+    log, engine_log = (open(f, errors="replace").read() for f in sys.argv[1:3])
+    want, out = int(sys.argv[3]), sys.argv[4]
+    updates = [tuple(int(x) for x in m) for m in re.findall(
+        r"Neuron weight update: copied (\d+) tensors \((\d+) left on meta\), (\d+) changed", engine_log)]
+    steps = sorted({int(n) for n in re.findall(r"Train step (\d+)/\d+ done", log)})
+    grad_norms = floats("ppo_actor/update/grad_norm", log)
+    syncs = floats("timeperf/update_weights", log)
+    rewards = floats("ppo_actor/task_reward/avg", log)
+    result = {"steps": steps, "grad_norm": grad_norms, "update_weights_seconds": [round(s, 2) for s in syncs],
+              "rewards": rewards,
+              "engine_updates": [{"copied": c, "left_on_meta": m, "changed": k} for c, m, k in updates],
+              "checks": {"all_steps_ran": len(steps) == want,
+                         "gradient_finite": len(grad_norms) == want and all(math.isfinite(g) for g in grad_norms),
+                         "gradient_nonzero_once": any(math.isfinite(g) and g > 0 for g in grad_norms),
+                         "engine_loaded_every_step": len(updates) >= want and all(c > 0 for c, _, _ in updates),
+                         "engine_weights_changed": any(k > 0 for _, _, k in updates)}}
+    with open(out, "w") as f:
+        json.dump(result, f)
+
+
+if __name__ == "__main__":
+    main()

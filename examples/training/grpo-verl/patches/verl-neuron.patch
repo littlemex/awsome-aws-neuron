@@ -1,0 +1,508 @@
+diff --git a/verl/checkpoint_engine/__init__.py b/verl/checkpoint_engine/__init__.py
+index ff72a2f..5232c68 100644
+--- a/verl/checkpoint_engine/__init__.py
++++ b/verl/checkpoint_engine/__init__.py
+@@ -56,6 +56,10 @@ except ImportError as e:
+     CheckpointEngineRegistry.record_import_error("hccl_checkpoint_engine", e)
+     HCCLCheckpointEngine = None
+ 
++from .ray_host_checkpoint_engine import RayHostCheckpointEngine  # noqa: E402
++
++__all__ += ["RayHostCheckpointEngine"]
++
+ try:
+     from .nixl_checkpoint_engine import NIXLCheckpointEngine
+ 
+diff --git a/verl/checkpoint_engine/ray_host_checkpoint_engine.py b/verl/checkpoint_engine/ray_host_checkpoint_engine.py
+new file mode 100644
+index 0000000..c3662de
+--- /dev/null
++++ b/verl/checkpoint_engine/ray_host_checkpoint_engine.py
+@@ -0,0 +1,104 @@
++# Copyright 2026 Amazon.com, Inc. or its affiliates. All rights reserved.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Device-neutral checkpoint engine that moves weights through host memory and Ray.
++
++Trainer rank 0 copies the full parameters to CPU and publishes them to a Ray
++actor; each rollout worker fetches the snapshot through the Ray object store.
++No collective library is shared between trainer and rollout, so the two sides
++can run on different accelerator types, different images or different nodes.
++The cost is one host copy and one object-store transfer per sync, which makes
++this backend a portable baseline rather than the fastest path.
++
++Only the latest snapshot is kept: publishing version ``v`` drops older ones.
++"""
++
++import asyncio
++from collections.abc import AsyncGenerator, Generator
++from typing import Any
++
++import ray
++import torch
++
++from .base import CheckpointEngine, CheckpointEngineRegistry
++
++
++@ray.remote(num_cpus=0)
++class _HostSnapshotStore:
++    def __init__(self):
++        self._version = None
++        self._snapshot = None
++        self._published = asyncio.Condition()
++
++    async def publish(self, version, snapshot: list[tuple[str, torch.Tensor]]) -> None:
++        async with self._published:
++            self._version = version
++            self._snapshot = snapshot
++            self._published.notify_all()
++
++    async def get(self, version) -> list[tuple[str, torch.Tensor]]:
++        async with self._published:
++            await self._published.wait_for(lambda: self._snapshot is not None and self._version == version)
++            return self._snapshot
++
++
++@CheckpointEngineRegistry.register("ray_host")
++class RayHostCheckpointEngine(CheckpointEngine):
++    """Publish trainer weights to host memory and let rollout fetch them through Ray."""
++
++    support_publish_weights = True
++
++    def __init__(self, bucket_size: int, is_master: bool = False, **kwargs) -> None:
++        del bucket_size, kwargs
++        self.is_master = is_master
++        self.store = None
++        self.is_trainer = False
++
++    def prepare(self) -> dict[str, Any]:
++        return {"store": _HostSnapshotStore.remote() if self.is_master else None}
++
++    @classmethod
++    def build_topology(cls, actor_wg_world_size: int, rollout_world_size: int, metadata: list[dict[str, Any]]):
++        store = metadata[0]["store"]
++        if store is None:
++            raise RuntimeError("Trainer rank 0 must own the host snapshot store")
++        actor_kwargs = {"store": [store] * actor_wg_world_size, "is_trainer": [True] * actor_wg_world_size}
++        rollout_kwargs = {"store": [store] * rollout_world_size, "is_trainer": [False] * rollout_world_size}
++        return actor_kwargs, rollout_kwargs
++
++    def init_process_group(self, store, is_trainer: bool) -> None:
++        self.store = store
++        self.is_trainer = is_trainer
++
++    def finalize(self) -> None:
++        self.store = None
++        self.is_trainer = False
++
++    @torch.no_grad()
++    async def send_weights(self, weights: Generator[tuple[str, torch.Tensor], None, None], global_steps=None) -> None:
++        if not self.is_trainer:
++            raise RuntimeError("Only trainer workers publish weights")
++        # Every rank drains the generator: producing a full parameter can involve collectives.
++        snapshot = []
++        for name, weight in weights:
++            if self.is_master:
++                snapshot.append((name, weight.detach().to("cpu", copy=True)))
++        if self.is_master:
++            await self.store.publish.remote(global_steps, snapshot)
++
++    @torch.no_grad()
++    async def receive_weights(self, global_steps=None) -> AsyncGenerator[tuple[str, torch.Tensor], None]:
++        if self.is_trainer:
++            raise RuntimeError("Trainer workers do not receive weights")
++        for name, weight in await self.store.get.remote(global_steps):
++            yield name, weight
+diff --git a/verl/plugin/platform/platform_manager.py b/verl/plugin/platform/platform_manager.py
+index 17f297b..c51b861 100644
+--- a/verl/plugin/platform/platform_manager.py
++++ b/verl/plugin/platform/platform_manager.py
+@@ -171,4 +171,5 @@ def set_platform(platform: PlatformBase) -> None:
+ # ---------------------------------------------------------------------------
+ from .platform_cuda import PlatformCUDA  # noqa: E402, F401
+ from .platform_npu import PlatformNPU  # noqa: E402, F401
++from .platform_neuron import PlatformNeuron  # noqa: E402, F401
+ from .platform_rocm import PlatformROCm  # noqa: E402, F401
+diff --git a/verl/plugin/platform/platform_neuron.py b/verl/plugin/platform/platform_neuron.py
+new file mode 100644
+index 0000000..2099cbd
+--- /dev/null
++++ b/verl/plugin/platform/platform_neuron.py
+@@ -0,0 +1,165 @@
++# Copyright 2026 Amazon.com, Inc. or its affiliates. All rights reserved.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""AWS Neuron (Trainium / Inferentia) platform implementation.
++
++Training uses torch-neuronx, which registers the ``neuron`` device as
++PrivateUse1 and provides ``torch.neuron``. Rollout runs on vLLM Neuron, which
++is usually installed in a different image without torch-neuronx, so every
++method here must also work in a process that only has ``vllm_neuron``.
++
++Ray resource: Ray's built-in ``neuron_cores`` resource rejects fractional
++requests, and verl requests ``1 / max_colocate_count`` per worker. The
++platform therefore uses a custom resource, ``NEURON`` by default, which the
++node must advertise (``ray start --resources='{"NEURON": 1}'``). Core
++visibility is left to the process environment (for example
++``NEURON_RT_VISIBLE_CORES`` from the Kubernetes device plugin), so the
++visible-devices variable verl writes per worker is a variable Neuron ignores.
++"""
++
++import importlib.util
++import logging
++import os
++from contextlib import contextmanager
++from types import ModuleType
++from typing import Any, Optional
++
++import torch
++
++from .platform_base import PlatformBase
++from .platform_manager import PlatformRegistry
++
++logger = logging.getLogger(__name__)
++
++
++def _ensure_torch_neuron() -> bool:
++    # ``torch.neuron`` can exist without torch-neuronx (vLLM Neuron's worker sets
++    # an attribute of that name), so only torch-neuronx's module counts.
++    if importlib.util.find_spec("torch_neuronx") is None:
++        return False
++    if hasattr(torch, "neuron") and hasattr(torch.neuron, "empty_cache"):
++        return True
++    try:
++        import torch_neuronx  # noqa: F401
++    except Exception as e:  # pragma: no cover - depends on the image
++        logger.debug("torch_neuronx failed to import: %s", e)
++    return hasattr(torch, "neuron") and hasattr(torch.neuron, "empty_cache")
++
++
++def _host_device_module() -> ModuleType:
++    """``torch.cpu`` plus no-op memory calls that verl makes on its device module."""
++    module = ModuleType("verl_neuron_host_device")
++    module.__dict__.update({k: getattr(torch.cpu, k) for k in dir(torch.cpu) if not k.startswith("__")})
++    for name in ("empty_cache", "ipc_collect", "reset_peak_memory_stats"):
++        module.__dict__.setdefault(name, lambda *args, **kwargs: None)
++    for name in ("memory_allocated", "memory_reserved", "max_memory_allocated", "max_memory_reserved"):
++        module.__dict__.setdefault(name, lambda *args, **kwargs: 0)
++    module.__dict__.setdefault("mem_get_info", lambda *args, **kwargs: (0, 0))
++    return module
++
++
++_HOST_DEVICE_MODULE = _host_device_module()
++
++
++def _has_neuron_stack() -> bool:
++    return any(importlib.util.find_spec(m) is not None for m in ("torch_neuronx", "vllm_neuron"))
++
++
++@PlatformRegistry.register(platform="aws")
++class PlatformNeuron(PlatformBase):
++    """Platform backend for AWS Neuron devices."""
++
++    @property
++    def device_name(self) -> str:
++        return "neuron"
++
++    @property
++    def vendor_name(self) -> str:
++        return "aws"
++
++    @property
++    def device_module(self) -> ModuleType:
++        # A rollout process has vLLM Neuron but not torch-neuronx; verl's own
++        # tensors there live on the host, so a host stand-in is returned.
++        return torch.neuron if _ensure_torch_neuron() else _HOST_DEVICE_MODULE
++
++    def is_available(self) -> bool:
++        return _ensure_torch_neuron() and torch.neuron.is_available()
++
++    def is_platform_available(self, use_smi_check=False) -> bool:
++        if use_smi_check:
++            return _has_neuron_stack()
++        return self.is_available()
++
++    def current_device(self) -> int:
++        return torch.neuron.current_device() if self.is_available() else 0
++
++    def device_count(self) -> int:
++        return torch.neuron.device_count() if self.is_available() else 0
++
++    def set_device(self, device_index: int) -> None:
++        if self.is_available():
++            torch.neuron.set_device(device_index)
++
++    def synchronize(self, device_index: Optional[int] = None) -> None:
++        if self.is_available():
++            torch.neuron.synchronize(device_index)
++
++    def manual_seed(self, seed: int) -> None:
++        if self.is_available():
++            torch.neuron.manual_seed(seed)
++
++    def manual_seed_all(self, seed: int) -> None:
++        if self.is_available():
++            torch.neuron.manual_seed_all(seed)
++
++    def set_allocator_settings(self, settings: str) -> None:
++        return None
++
++    def empty_cache(self) -> None:
++        if self.is_available():
++            torch.neuron.empty_cache()
++
++    def get_device_capability(self, device_index: int = 0) -> tuple[Optional[int], Optional[int]]:
++        return (None, None)
++
++    def communication_backend_name(self) -> str:
++        return "neuron"
++
++    def visible_devices_envvar(self) -> str:
++        return "VERL_NEURON_ASSIGNED_DEVICES"
++
++    @contextmanager
++    def nvtx_range(self, msg: str):
++        yield
++
++    def profiler_start(self) -> None:
++        return None
++
++    def profiler_stop(self) -> None:
++        return None
++
++    def ray_resource_name(self) -> str:
++        return os.environ.get("VERL_NEURON_RAY_RESOURCE", "NEURON")
++
++    def ray_noset_envvars(self) -> list[str]:
++        return []
++
++    def is_ipc_supported(self) -> bool:
++        return False
++
++    def rollout_env_vars(self) -> dict[str, str]:
++        return {"NEURON_SKIP_EFA_AFFINITY": os.environ.get("NEURON_SKIP_EFA_AFFINITY", "1")}
++
++    def cudart(self) -> Any:
++        return None
+diff --git a/verl/single_controller/ray/base.py b/verl/single_controller/ray/base.py
+index 30f822a..5c202cf 100644
+--- a/verl/single_controller/ray/base.py
++++ b/verl/single_controller/ray/base.py
+@@ -12,6 +12,7 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ import inspect
++import json
+ import logging
+ import os
+ import socket
+@@ -105,6 +106,24 @@ def get_master_addr_port(master_port_range: Optional[list[int]] = None) -> tuple
+     return addr, str(port)
+ 
+ 
++def _pool_node_resource(name_prefix: str) -> Optional[str]:
++    """Return the custom Ray resource that pins a resource pool to its nodes.
++
++    ``VERL_POOL_NODE_RESOURCES`` maps a pool-name prefix to a custom resource,
++    for example ``{"global_pool": "trainer_node", "rollout_pool_": "rollout_node"}``.
++    Each node advertises the resource of the pools it may host. This places the
++    trainer and the rollout on different node types (different accelerators or
++    images) in one Ray cluster. Unset, pools are placed as before.
++    """
++    mapping = os.environ.get("VERL_POOL_NODE_RESOURCES")
++    if not mapping or not name_prefix:
++        return None
++    for prefix, resource in json.loads(mapping).items():
++        if name_prefix.startswith(prefix):
++            return resource
++    return None
++
++
+ class RayResourcePool(ResourcePool):
+     def __init__(
+         self,
+@@ -125,7 +144,7 @@ class RayResourcePool(ResourcePool):
+         self.name_prefix = get_random_string(length=6) if name_prefix is None else name_prefix
+         self.pgs = None
+         self.detached = detached
+-        self.accelerator_type = accelerator_type
++        self.accelerator_type = accelerator_type or _pool_node_resource(self.name_prefix)
+ 
+     def request_placement_groups(self, strategy="STRICT_PACK", name=None, device_name="cuda"):
+         """Create the placement groups of this pool without waiting for them.
+diff --git a/verl/workers/engine/fsdp/transformer_impl.py b/verl/workers/engine/fsdp/transformer_impl.py
+index c66b241..ebf6667 100644
+--- a/verl/workers/engine/fsdp/transformer_impl.py
++++ b/verl/workers/engine/fsdp/transformer_impl.py
+@@ -1126,7 +1126,7 @@ class EngineTrainModeCtx(BaseEngineCtx):
+         super().__exit__(exc_type, exc_value, traceback)
+ 
+ 
+-@EngineRegistry.register(model_type="language_model", backend=["fsdp", "fsdp2"], device=["cuda", "npu"])
++@EngineRegistry.register(model_type="language_model", backend=["fsdp", "fsdp2"], device=["cuda", "npu", "neuron"])
+ class FSDPEngineWithLMHead(FSDPEngine):
+     def prepare_model_inputs(self, micro_batch: TensorDict):
+         use_remove_padding = tu.get_non_tensor_data(data=micro_batch, key="use_remove_padding", default=True)
+@@ -1467,7 +1467,7 @@ class FSDPEngineWithLMHead(FSDPEngine):
+             return loss, output
+ 
+ 
+-@EngineRegistry.register(model_type="value_model", backend=["fsdp", "fsdp2"], device=["cuda", "npu"])
++@EngineRegistry.register(model_type="value_model", backend=["fsdp", "fsdp2"], device=["cuda", "npu", "neuron"])
+ class FSDPEngineWithValueHead(FSDPEngineWithLMHead):
+     """
+     The only difference between critic and actor is how the raw model output is processed
+diff --git a/verl/workers/rollout/vllm/utils/neuron_worker_extension.py b/verl/workers/rollout/vllm/utils/neuron_worker_extension.py
+new file mode 100644
+index 0000000..1f8154b
+--- /dev/null
++++ b/verl/workers/rollout/vllm/utils/neuron_worker_extension.py
+@@ -0,0 +1,128 @@
++# Copyright 2026 Amazon.com, Inc. or its affiliates. All rights reserved.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""vLLM worker extension for vLLM Neuron.
++
++verl's default extension loads each received bucket with ``model.load_weights``.
++vLLM Neuron models load a Hugging Face checkpoint once, into a model built on
++the meta device, and their ``load_weights`` takes a checkpoint directory rather
++than an iterator of tensors. This extension therefore collects every bucket on
++the host, writes the full state as a Hugging Face checkpoint, loads it into a
++host-side model of the same class and copies each tensor into the live model's
++storage, which keeps the compiled Neuron graphs valid.
++
++Select it with
++``+actor_rollout_ref.rollout.engine_kwargs.vllm.worker_extension_cls=verl.workers.rollout.vllm.utils.neuron_worker_extension.NeuronWorkerExtension``.
++"""
++
++import logging
++import os
++import shutil
++import tempfile
++import time
++from typing import Optional
++
++import torch
++
++from verl.workers.rollout.vllm.utils.bucketed_weight_transfer import BucketedWeightReceiver
++from verl.workers.rollout.vllm.utils.vllm_utils import vLLMColocateWorkerExtension
++
++logger = logging.getLogger(__name__)
++
++_CONFIG_FILES = ("config.json", "generation_config.json")
++
++
++class NeuronWorkerExtension:
++    """Worker extension implementing verl's weight-update calls on vLLM Neuron."""
++
++    _get_zmq_handle = vLLMColocateWorkerExtension._get_zmq_handle
++
++    def monkey_patch_model(self, vocab_size: int, banned_token_ids: Optional[list[int]] = None):
++        # The Neuron model computes logits inside its compiled graph; there is no
++        # Python compute_logits to patch.
++        return None
++
++    def reset_encoder_cache(self) -> None:
++        # vLLM pauses with clear_cache=True before a weight update, which resets the
++        # encoder cache on every worker. vLLM Neuron's worker does not define it and
++        # serves text-only models here, so there is nothing to reset.
++        return None
++
++    def update_weights_from_ipc(self, peft_config: dict = None, base_sync_done=False, use_shm: bool = False):
++        if peft_config and base_sync_done:
++            raise NotImplementedError("LoRA weight sync is not supported on vLLM Neuron")
++        state: dict[str, torch.Tensor] = {}
++
++        def on_bucket_received(weights, is_last):
++            for name, tensor in weights:
++                state[name] = tensor.to("cpu", copy=True)
++
++        t0 = time.perf_counter()
++        BucketedWeightReceiver(
++            zmq_handle=self._get_zmq_handle(), device=torch.device("cpu"), use_shm=use_shm
++        ).receive_weights(on_bucket_received=on_bucket_received)
++        t1 = time.perf_counter()
++        copied, on_meta, changed = self._load_state_into_live_model(state)
++        logger.warning(
++            "Neuron weight update: copied %d tensors (%d left on meta), %d changed since the previous update; %d received in %.2f s, copied in %.2f s",
++            copied,
++            on_meta,
++            changed,
++            len(state),
++            t1 - t0,
++            time.perf_counter() - t1,
++        )
++
++    def _load_state_into_live_model(self, state: dict[str, torch.Tensor]) -> tuple:
++        from safetensors.torch import save_file
++        from vllm.config import set_current_vllm_config
++
++        runner = self.model_runner
++        vllm_config = runner.vllm_config
++        live = getattr(runner.model, "_orig_mod", runner.model)
++        model_dir = vllm_config.model_config.model
++        with tempfile.TemporaryDirectory(prefix="verl-neuron-weights-") as ckpt:
++            save_file({k: v.contiguous() for k, v in state.items()}, os.path.join(ckpt, "model.safetensors"))
++            for f in _CONFIG_FILES:
++                src = os.path.join(model_dir, f)
++                if os.path.exists(src):
++                    shutil.copy(src, ckpt)
++            with set_current_vllm_config(vllm_config), torch.device("meta"):
++                fresh = type(live).from_configs(vllm_config.model_config.hf_config, runner.neuron_config)
++            with set_current_vllm_config(vllm_config):
++                fresh.load_weights(ckpt, torch.device("cpu"), vllm_config.load_config.download_dir)
++        return self._neuron_copy_loaded(fresh, live)
++
++    def _neuron_copy_loaded(self, fresh, live):
++        """Copies every tensor the checkpoint loaded into the live model's storage, in place.
++
++        A loaded tensor with no tensor of the same name and shape in the live model is an
++        error, not a skip: skipping it would leave the engine serving old weights. Tensors
++        the checkpoint does not hold stay on the meta device and are left alone. Returns
++        (copied, left on meta, changed since the previous update).
++        """
++        fresh_state, live_state = fresh.state_dict(), live.state_dict()
++        loaded = {n: t for n, t in fresh_state.items() if t.device.type != "meta"}
++        bad = [n for n, t in loaded.items() if n not in live_state or live_state[n].shape != t.shape]
++        if bad or not loaded:
++            raise RuntimeError(
++                f"weight update loaded {len(loaded)} tensors; {len(bad)} have no tensor of the "
++                f"same name and shape in the model: {bad[:5]}"
++            )
++        with torch.no_grad():
++            for name, tensor in loaded.items():
++                live_state[name].copy_(tensor.to(live_state[name].dtype))
++        previous = getattr(self, "_neuron_previous_weights", {})
++        changed = sum(1 for n, t in loaded.items() if n in previous and not torch.equal(previous[n], t))
++        self._neuron_previous_weights = loaded
++        return len(loaded), len(fresh_state) - len(loaded), changed
