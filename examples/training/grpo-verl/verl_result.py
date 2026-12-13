@@ -3,7 +3,7 @@
 verl's console logger prints one "step:N - key:value - ..." line per step, with 'actor/grad_norm',
 'critic/score/mean' (the mean GSM8K reward of the step) and 'timing_s/update_weights' (the time of the weight sync
 into the vLLM server). The checks ask for every step, a finite gradient norm at every step, a non-zero one at least
-once (a step whose groups all got equal rewards has no advantage, so a zero there is correct),.
+once (a step whose groups all got equal rewards has no advantage, so a zero there is correct).
 
 The Neuron patch makes the rollout engine log "Neuron weight update: copied N tensors (M left on meta), K changed since
 the previous update" each time it copies new weights into the model it serves; the engine checks ask for one such
