@@ -13,6 +13,7 @@ It is a smoke test: two training steps of two prompts with four samples each and
 |---|---|
 | `run.sh` | Runs the Job on the current `kubectl` context and writes the result file |
 | `setup.sh` | Clones SkyRL at `22151940`, applies the patch and installs SkyRL into the container, keeping the container's torch, vLLM and Ray |
+| `constraints-rollout.txt`, `constraints-trainer.txt` | The versions of every package `setup.sh` installs, from the verified run, used as pip constraints |
 | `patches/skyrl-neuron.patch` | The Neuron changes to SkyRL (see below) |
 | `rollout.sh`, `trainer.sh` | The two containers' entry points |
 | `prepare_gsm8k.py` | Builds a 4-prompt train split and a 2-prompt validation split with SkyRL's own GSM8K script from [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) at a pinned revision |

@@ -13,6 +13,7 @@ It is a smoke test: two training steps of two prompts with four samples each and
 |---|---|
 | `run.sh` | Runs the Job on the current `kubectl` context and writes the result file |
 | `setup.sh` | Clones AReaL at `792554ff`, applies the patch and installs AReaL into the container, keeping the container's torch, vLLM and Ray |
+| `constraints-rollout.txt`, `constraints-trainer.txt` | The versions of every package `setup.sh` installs, from the verified run, used as pip constraints |
 | `patches/areal-neuron.patch` | The Neuron changes to AReaL (see below) |
 | `rollout.sh`, `trainer.sh` | The two containers' entry points |
 | `gsm8k_rlvr.py` | AReaL's GSM8K GRPO entry point with the GSM8K reward, with Qwen3's thinking off and [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) at a pinned revision |

@@ -5,5 +5,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 exec python3 ../../common/run_example.py --job-file kubernetes/grpo-areal-job.yaml --configmap grpo-areal-scripts \
-  --file setup.sh --file rollout.sh --file trainer.sh --file gsm8k_rlvr.py --file areal_result.py --file patches/areal-neuron.patch \
+  --file setup.sh --file rollout.sh --file trainer.sh --file gsm8k_rlvr.py --file areal_result.py --file constraints-rollout.txt --file constraints-trainer.txt \
+  --file patches/areal-neuron.patch \
   --timeout 5700

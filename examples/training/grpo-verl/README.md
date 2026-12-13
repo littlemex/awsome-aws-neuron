@@ -13,6 +13,7 @@ It is a smoke test: two training steps of two prompts with four samples each and
 |---|---|
 | `run.sh` | Applies the Service and the two Jobs on the current `kubectl` context, waits for the trainer, and writes the result file |
 | `setup.sh` | Clones verl at `bb7ae42a`, applies the patch, installs verl into the container keeping the container's torch, vLLM and Ray, builds the GSM8K data with verl's own script from a pinned revision of the dataset, and downloads the model. Both pods build the data because Ray may place verl's data loader on either of them |
+| `constraints-rollout.txt`, `constraints-trainer.txt` | The versions of every package `setup.sh` installs, from the verified run, used as pip constraints |
 | `patches/verl-neuron.patch` | The Neuron changes to verl (see below) |
 | `trainer.sh`, `rollout.sh` | The two pods' entry points |
 | `launch.py` | Starts `verl.trainer.main_ppo` with a Python 3.14 workaround for Hydra 1.3's argparse use |

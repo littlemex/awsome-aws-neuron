@@ -27,7 +27,7 @@ for req in deps:
     if not skip.match(name):
         print(req.split(";")[0].strip())
 PY
-pip install --quiet -c /tmp/constraints.txt -r /tmp/areal-requirements.txt
+pip install --quiet -c /tmp/constraints.txt -c "/opt/grpo/constraints-$1.txt" -r /tmp/areal-requirements.txt
 # AReaL declares Python < 3.13; the Neuron containers use Python 3.14.
 pip install --quiet --no-deps --ignore-requires-python -e .
 python3 - "$1" <<'PY'
@@ -40,5 +40,5 @@ print("[SETUP] AReaL platform:", p.current_platform.device_type)
 if sys.argv[1] == "trainer" and p.current_platform.device_type != "neuron":
     sys.exit("[SETUP] the trainer has no Neuron device")
 PY
-# The installed packages, for pinning them later.
+# The installed packages; constraints-<side>.txt is made from these lines of a verified run.
 pip freeze | sed "s/^/[FREEZE $1] /"
