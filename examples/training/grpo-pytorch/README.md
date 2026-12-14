@@ -99,3 +99,4 @@ kubectl delete configmap grpo-pytorch-scripts
 | Date | Neuron SDK | Instance | Orchestrator | Container | Result | Verified in |
 |---|---|---|---|---|---|---|
 | 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps, grad norm 55.0 and 20.63, weights updated, 15 minutes | #3 |
+| 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps, grad norm 41.5 and 18.25, weights updated, 15 minutes, pinned inputs | #17 |

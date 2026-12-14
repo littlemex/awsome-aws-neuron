@@ -57,7 +57,18 @@ cd awsome-aws-neuron/examples/training/grpo-verl
 A run takes about 30 minutes; most of it is package installation and the Neuron compilation of the first step. The result file ends with the example's checks:
 
 ```json
-<<FILL verl checks>>
+  ...
+  "checks": {
+    "device_is_neuron": true,
+    "all_steps_ran": true,
+    "gradient_finite": true,
+    "gradient_nonzero_once": true,
+    "engine_loaded_every_step": true,
+    "engine_weights_changed": true,
+    "scripts_match_checkout": true
+  },
+  ...
+  "passed": true
 ```
 
 | Check | What it shows |
@@ -70,7 +81,7 @@ A run takes about 30 minutes; most of it is package installation and the Neuron 
 | `engine_weights_changed` | At least one update changed the values of a tensor of the model the engine serves; the patch compares each tensor of the served model with the loaded one before copying it |
 | `scripts_match_checkout` | The pod ran the files of the checkout |
 
-<<FILL verl sample>>
+In the verified run, the gradient norm was 16.67 and 7.67, the mean reward 0.0005 and 0.6258 (the GSM8K score plus the tie-breaker), and `timing_s/update_weights` 8.38 s and 7.56 s. The engine logged 3 updates of 255 tensors each, with 0, 191, 186 tensors of the served model changed: the first update carries the weights before any training step. The plugin gave the trainer core 1 and the rollout core 3, so the rollout ran on core 0 outside both pods' allocations (`rollout_core_in_allocation: false`), with core 0 free as the prerequisites ask.
 
 The run shows that rollout, training and the weight update into the engine complete on Trainium, not that the policy improves.
 
@@ -95,4 +106,6 @@ kubectl delete configmap grpo-verl-scripts
 
 ## Verified environment
 
-<<FILL verl verified>>
+| Date | Neuron SDK | Instance | Orchestrator | Containers | Upstream | Result | Verified in |
+|---|---|---|---|---|---|---|---|
+| 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3e…`), `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | verl `bb7ae42` | 2 steps, grad norm 16.67 and 7.67, 0, 191, 186 tensors changed in the served model, 21 minutes | #17 |

@@ -78,3 +78,4 @@ kubectl delete configmap grpo-trl-scripts
 | Date | Neuron SDK | Instance | Orchestrator | Container | Result | Verified in |
 |---|---|---|---|---|---|---|
 | 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps with transformers' default optimizer (`adamw_torch_fused`), grad norm 22.50 and 22.87, weights updated, 5 minutes | #3 |
+| 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps with transformers' default optimizer (`adamw_torch_fused`), grad norm 22.50 and 22.87, weights updated, 5 minutes, pinned inputs | #17 |

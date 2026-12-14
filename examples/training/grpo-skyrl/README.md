@@ -53,7 +53,18 @@ cd awsome-aws-neuron/examples/training/grpo-skyrl
 A run takes about 25 minutes; most of it is package installation and the Neuron compilation of the first step. The result file ends with the example's checks:
 
 ```json
-<<FILL skyrl checks>>
+  ...
+  "checks": {
+    "device_is_neuron": true,
+    "all_steps_ran": true,
+    "gradient_finite": true,
+    "gradient_nonzero_once": true,
+    "engine_loaded_every_step": true,
+    "engine_weights_changed": true,
+    "scripts_match_checkout": true
+  },
+  ...
+  "passed": true
 ```
 
 | Check | What it shows |
@@ -66,7 +77,7 @@ A run takes about 25 minutes; most of it is package installation and the Neuron 
 | `engine_weights_changed` | At least one update changed the values of a tensor of the model the engine serves; the patch compares each tensor of the served model with the loaded one before copying it |
 | `scripts_match_checkout` | The pod ran the files of the checkout |
 
-<<FILL skyrl sample>>
+In the verified run, the gradient norm was 2.68 and 2.43, the mean raw reward 0.25 and 0.125, and `timing/sync_weights` 14.06 s and 4.07 s. The engine logged 3 updates of 255 tensors each, one before training and one after each step, with 0, 192, 185 tensors of the served model changed: the first update carries the weights before any training step. The plugin gave the trainer core 2 and the rollout core 0.
 
 The run shows that rollout, training and the weight update into the engine complete on Trainium, not that the policy improves.
 
@@ -90,4 +101,6 @@ kubectl delete configmap grpo-skyrl-scripts
 
 ## Verified environment
 
-<<FILL skyrl verified>>
+| Date | Neuron SDK | Instance | Orchestrator | Containers | Upstream | Result | Verified in |
+|---|---|---|---|---|---|---|---|
+| 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3e…`), `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | SkyRL `2215194` | 2 steps, grad norm 2.68 and 2.43, 0, 192, 185 tensors changed in the served model, 13 minutes | #17 |

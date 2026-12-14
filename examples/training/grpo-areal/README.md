@@ -55,7 +55,18 @@ cd awsome-aws-neuron/examples/training/grpo-areal
 A run takes about 25 minutes; most of it is package installation and the Neuron compilation of the first step. The result file ends with the example's checks:
 
 ```json
-<<FILL areal checks>>
+  ...
+  "checks": {
+    "device_is_neuron": true,
+    "all_steps_ran": true,
+    "gradient_finite": true,
+    "gradient_nonzero_once": true,
+    "engine_loaded_every_step": true,
+    "engine_weights_changed": true,
+    "scripts_match_checkout": true
+  },
+  ...
+  "passed": true
 ```
 
 | Check | What it shows |
@@ -68,7 +79,7 @@ A run takes about 25 minutes; most of it is package installation and the Neuron 
 | `engine_weights_changed` | At least one update changed the values of a tensor of the model the engine serves; the patch compares each tensor of the served model with the loaded one before copying it |
 | `scripts_match_checkout` | The pod ran the files of the checkout |
 
-<<FILL areal sample>>
+In the verified run, AReaL logged `Train step 1/3736 done` and `Train step 2/3736 done`: 3736 is the number of steps in one epoch of GSM8K, and `+total_train_steps=2` stops the run after two. The gradient norm was 6.6688 and 0.0, the mean reward 0.375 and 0.5, and `timeperf/update_weights` 4.59 s and 3.78 s. The engine logged 2 updates of 255 tensors each, with 0, 194 tensors of the served model changed. The learning rate of the first step is 0 (`update/lr` 0.0, the warmup of `gsm8k_grpo_cpu.yaml`), so the first update leaves every tensor as it was; the second step has a learning rate of 5.67e-6 and changes 194. Its gradient norm is 0 because both of its groups got equal rewards, and the weights still move with the optimizer state of the first step. The plugin gave the trainer core 1 and the rollout core 0.
 
 The run shows that rollout, training and the weight update into the engine complete on Trainium, not that the policy improves.
 
@@ -92,4 +103,6 @@ kubectl delete configmap grpo-areal-scripts
 
 ## Verified environment
 
-<<FILL areal verified>>
+| Date | Neuron SDK | Instance | Orchestrator | Containers | Upstream | Result | Verified in |
+|---|---|---|---|---|---|---|---|
+| 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3e…`), `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | AReaL `792554f` | 2 steps, grad norm 6.6688 and 0.0, 0, 194 tensors changed in the served model, 19 minutes | #17 |
