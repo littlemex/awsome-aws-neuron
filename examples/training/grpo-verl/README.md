@@ -7,7 +7,7 @@
 | `grpo-verl-trainer` | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` | 1 | `NEURON`, `trainer_node` | `verl.trainer.main_ppo`, FSDP2 actor |
 | `grpo-verl-rollout` | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` | 1 | `NEURON`, `rollout_node`, `rollout_core_<n>` (head) | verl's vLLM HTTP server |
 
-It is a smoke test: two training steps of two prompts with four samples each and 256 response tokens. Qwen3's thinking mode is off (`data.apply_chat_template_kwargs.enable_thinking=False`), so that the answers fit in 256 tokens and the GSM8K reward differs between samples. The result file lists every weight update into the server under `engine_updates`.
+It is a smoke test: two training steps of two prompts with four samples each and 256 response tokens. Qwen3's thinking mode is off (`data.apply_chat_template_kwargs.enable_thinking=False`), so that the answers fit in 256 tokens and the GSM8K reward differs between samples. A tie-breaker of at most 0.01 in the reward keeps a group whose samples are all right or all wrong from having zero advantage. The result file lists every weight update into the server under `engine_updates`.
 
 | File | Purpose |
 |---|---|
@@ -16,7 +16,7 @@ It is a smoke test: two training steps of two prompts with four samples each and
 | `constraints-rollout.txt`, `constraints-trainer.txt` | The versions of every package `setup.sh` installs, from the verified run, used as pip constraints |
 | `patches/verl-neuron.patch` | The Neuron changes to verl (see below) |
 | `trainer.sh`, `rollout.sh` | The two pods' entry points |
-| `gsm8k_reward.py` | verl's GSM8K score with the answer taken as the last number of the response (verl's flexible method); the default strict method needs a `####` marker that the model rarely writes |
+| `gsm8k_reward.py` | verl's GSM8K score with the answer taken as the last number of the response (verl's flexible method; the default strict method needs a `####` marker that the model rarely writes), plus 0.01 times the share of digit characters, so that the samples of a group never tie |
 | `launch.py` | Starts `verl.trainer.main_ppo` with a Python 3.14 workaround for Hydra 1.3's argparse use |
 | `verl_result.py` | Reads the trainer's log, which Ray fills with the rollout server's log too, and writes the result file |
 | `kubernetes/grpo-verl.yaml` | The headless Service for the Ray head and the two Jobs |
@@ -65,7 +65,7 @@ A run takes about 30 minutes; most of it is package installation and the Neuron 
 | `device_is_neuron` | The trainer's device type is `neuron`; `setup.sh` stops before training otherwise |
 | `all_steps_ran` | The trainer logged both steps |
 | `gradient_finite` | Every step logged a finite gradient norm |
-| `gradient_nonzero_once` | At least one step had a non-zero gradient norm. A step whose groups all got equal rewards has no advantage, so a zero in one step is correct |
+| `gradient_nonzero_once` | At least one step had a non-zero gradient norm. The tie-breaker in the reward makes a zero unlikely; without it, a run whose groups were all right or all wrong had a zero gradient in both steps |
 | `engine_loaded_every_step` | The rollout engine copied weights into the model it serves at least as many times as there were steps, the same number of tensors each time. The copy fails, instead of skipping, when a loaded tensor has no tensor of the same name and shape in the served model, when an update loads a different set of tensors than the first one, or when a copied tensor reads back different |
 | `engine_weights_changed` | At least one update changed the values of a tensor of the model the engine serves; the patch compares each tensor of the served model with the loaded one before copying it |
 | `scripts_match_checkout` | The pod ran the files of the checkout |
