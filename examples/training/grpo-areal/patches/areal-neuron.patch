@@ -1,0 +1,361 @@
+diff --git a/areal/engine/vllm_ext/areal_vllm_server.py b/areal/engine/vllm_ext/areal_vllm_server.py
+index f5e6022..05a3ba2 100644
+--- a/areal/engine/vllm_ext/areal_vllm_server.py
++++ b/areal/engine/vllm_ext/areal_vllm_server.py
+@@ -1,7 +1,9 @@
+ # SPDX-License-Identifier: Apache-2.0
+ 
+ import asyncio
++import inspect
+ import logging
++import os
+ from http import HTTPStatus
+ 
+ import uvloop
+@@ -9,14 +11,33 @@ from fastapi import APIRouter, Depends, Request
+ from fastapi.responses import JSONResponse
+ from vllm.entrypoints.openai.api_server import build_app as _original_build_app
+ from vllm.entrypoints.openai.api_server import run_server
+-from vllm.entrypoints.openai.cli_args import make_arg_parser, validate_parsed_serve_args
+ from vllm.entrypoints.openai.completion.api_router import (
+     create_completion as original_create_completion,
+ )
+ from vllm.entrypoints.openai.completion.protocol import CompletionRequest
+-from vllm.entrypoints.openai.engine.protocol import ErrorResponse, OpenAIBaseModel
+-from vllm.entrypoints.openai.utils import validate_json_request
+-from vllm.entrypoints.utils import cli_env_setup, load_aware_call, with_cancellation
++
++try:
++    from vllm.entrypoints.openai.cli_args import (
++        make_arg_parser,
++        validate_parsed_serve_args,
++    )
++    from vllm.entrypoints.openai.engine.protocol import ErrorResponse, OpenAIBaseModel
++    from vllm.entrypoints.openai.utils import validate_json_request
++    from vllm.entrypoints.utils import cli_env_setup, load_aware_call, with_cancellation
++except ImportError:
++    # vLLM 0.32 (the vLLM Neuron image of this example) has the server helpers
++    # under entrypoints.launchers and entrypoints.serve.
++    from vllm.entrypoints.launchers.cli_args import (
++        make_arg_parser,
++        validate_parsed_serve_args,
++    )
++    from vllm.entrypoints.serve.engine.protocol import ErrorResponse, OpenAIBaseModel
++    from vllm.entrypoints.serve.utils.api_utils import (
++        cli_env_setup,
++        load_aware_call,
++        validate_json_request,
++        with_cancellation,
++    )
+ from vllm.logger import init_logger
+ from vllm.lora.request import LoRARequest
+ from vllm.utils.argparse_utils import FlexibleArgumentParser
+@@ -25,6 +46,25 @@ from vllm.utils.argparse_utils import FlexibleArgumentParser
+ router = APIRouter()
+ 
+ 
++def _clear_cache_enabled() -> bool:
++    # Platforms whose workers do not implement the cache resets (for example
++    # vLLM Neuron) set AREAL_VLLM_PAUSE_CLEAR_CACHE=0.
++    return os.environ.get("AREAL_VLLM_PAUSE_CLEAR_CACHE", "1") != "0"
++
++
++async def _pause_and_reset(llm) -> None:
++    """Abort in-flight requests and pause scheduling, across vLLM versions."""
++    clear_cache = _clear_cache_enabled()
++    if "mode" in inspect.signature(llm.pause_generation).parameters:
++        # vLLM >= 0.32 replaced wait_for_inflight_requests with mode.
++        await llm.pause_generation(mode="abort", clear_cache=clear_cache)
++    else:
++        await llm.pause_generation(
++            wait_for_inflight_requests=False, clear_cache=clear_cache
++        )
++    if clear_cache:
++        await llm.reset_mm_cache()
++
+ logger = init_logger("areal_vllm_server")
+ logger.setLevel(logging.INFO)
+ 
+@@ -165,8 +205,7 @@ def _register_runtime_lora_name(
+ async def areal_update_weight(request: UpdateWeightsRequest, raw_request: Request):
+     logger.info(f"API server starts areal_update_weight, {request.model_path}")
+     llm = raw_request.app.state.engine_client
+-    await llm.pause_generation(wait_for_inflight_requests=False, clear_cache=True)
+-    await llm.reset_mm_cache()
++    await _pause_and_reset(llm)
+     try:
+         ret_list = await llm.collective_rpc(
+             "areal_update_weights",
+@@ -185,8 +224,7 @@ async def areal_update_weight_lora(
+         f"API server starts areal_update_weight_lora, lora_model_path-{request.lora_model_path}, lora_name-{request.lora_name}, lora_int_id-{request.lora_int_id}, base_model_name-{request.base_model_name}"
+     )
+     llm = raw_request.app.state.engine_client
+-    await llm.pause_generation(wait_for_inflight_requests=False, clear_cache=True)
+-    await llm.reset_mm_cache()
++    await _pause_and_reset(llm)
+ 
+     try:
+         ret_list = await llm.collective_rpc(
+@@ -208,8 +246,7 @@ async def areal_update_weight_lora(
+ async def areal_update_weight_xccl(raw_request: Request):
+     logger.info("API server starts areal_update_weight_xccl")
+     llm = raw_request.app.state.engine_client
+-    await llm.pause_generation(wait_for_inflight_requests=False, clear_cache=True)
+-    await llm.reset_mm_cache()
++    await _pause_and_reset(llm)
+     try:
+         ret_list = await llm.collective_rpc("areal_update_weight_xccl")
+     finally:
+@@ -223,8 +260,7 @@ async def areal_update_weight_lora_xccl(
+ ):
+     logger.info("API server starts areal_update_weight_lora_xccl")
+     llm = raw_request.app.state.engine_client
+-    await llm.pause_generation(wait_for_inflight_requests=False, clear_cache=True)
+-    await llm.reset_mm_cache()
++    await _pause_and_reset(llm)
+ 
+     try:
+         ret_list = await llm.collective_rpc("areal_update_weight_lora_xccl")
+@@ -312,11 +348,7 @@ async def areal_pause_generation(raw_request: Request):
+     llm = raw_request.app.state.engine_client
+     # Abort all running and waiting requests
+     _generation_run_event.clear()
+-    await llm.pause_generation(
+-        wait_for_inflight_requests=False,
+-        clear_cache=True,
+-    )
+-    await llm.reset_mm_cache()
++    await _pause_and_reset(llm)
+ 
+     return to_json_response(True, "Generation paused and all requests aborted")
+ 
+@@ -393,6 +425,14 @@ if __name__ == "__main__":
+ 
+     # Patch build_app so run_server uses our version
+     _api_server_module.build_app = _areal_build_app
++    try:
++        # vLLM 0.32 builds the app in launchers.api_server.entry, which
++        # imports build_app by name.
++        import vllm.entrypoints.launchers.api_server.entry as _entry_module
++
++        _entry_module.build_app = _areal_build_app
++    except ImportError:
++        pass
+ 
+     cli_env_setup()
+     parser = FlexibleArgumentParser(
+diff --git a/areal/engine/vllm_ext/vllm_worker_extension.py b/areal/engine/vllm_ext/vllm_worker_extension.py
+index cad7bef..6ebba8c 100644
+--- a/areal/engine/vllm_ext/vllm_worker_extension.py
++++ b/areal/engine/vllm_ext/vllm_worker_extension.py
+@@ -38,7 +38,10 @@ class VLLMWorkerExtension:
+ 
+     def sync(self):
+         current_platform.synchronize()
+-        torch.distributed.barrier()
++        # A single worker has nothing to wait for. This also avoids the barrier
++        # on platforms where it fails for any group (vLLM Neuron).
++        if torch.distributed.get_world_size() > 1:
++            torch.distributed.barrier()
+ 
+     def _areal_needs_layerwise_reload(self) -> bool:
+         # Only ROCm aiter MoE repacks unquantized expert weights after loading, so a
+@@ -63,6 +66,62 @@ class VLLMWorkerExtension:
+             self._areal_layerwise_reload = cached
+         return cached
+ 
++    def _areal_reload_neuron_weights(self, model_path):
++        """Reload an HF checkpoint into vLLM Neuron's live model in place.
++
++        vLLM Neuron's models load a checkpoint once, into a model built on the
++        meta device. A second load_weights on the live model does not work, so
++        this builds a fresh model of the same class, loads the checkpoint into
++        it on the host, and copies each tensor into the live model's storage,
++        which keeps the compiled graphs valid.
++        """
++        runner = self.model_runner
++        live = getattr(runner.model, "_orig_mod", runner.model)
++        with torch.device("meta"):
++            fresh = type(live).from_configs(
++                runner.vllm_config.model_config.hf_config, runner.neuron_config
++            )
++        fresh.load_weights(
++            model_path, torch.device("cpu"), runner.vllm_config.load_config.download_dir
++        )
++        logger.warning("Neuron weight update: copied %d tensors (%d left on meta), %d changed in the served model", *self._neuron_copy_loaded(fresh, live))
++
++    def _neuron_copy_loaded(self, fresh, live):
++        """Copies every tensor the checkpoint loaded into the live model's storage, in place.
++
++        Fails instead of skipping when a loaded tensor has no tensor of the same name and
++        shape in the live model, when an update loads a different set of tensors than the
++        first update did, or when a tensor of the live model reads back different from the
++        loaded one after the copy. Tensors the checkpoint does not hold stay on the meta
++        device and are left alone. Returns (copied, left on meta, tensors of the live model
++        whose values the copy changed).
++        """
++        fresh_state, live_state = fresh.state_dict(), live.state_dict()
++        loaded = {n: t for n, t in fresh_state.items() if t.device.type != "meta"}
++        bad = [n for n, t in loaded.items() if n not in live_state or live_state[n].shape != t.shape]
++        if bad or not loaded:
++            raise RuntimeError(
++                f"weight update loaded {len(loaded)} tensors; {len(bad)} have no tensor of the "
++                f"same name and shape in the model: {bad[:5]}"
++            )
++        first = getattr(self, "_neuron_loaded_names", None)
++        if first is not None and first != set(loaded):
++            raise RuntimeError(
++                f"weight update loaded {len(loaded)} tensors, the first update loaded {len(first)}; "
++                f"names in only one of them: {sorted(first ^ set(loaded))[:5]}"
++            )
++        self._neuron_loaded_names = set(loaded)
++        changed = 0
++        with torch.no_grad():
++            for name, tensor in loaded.items():
++                target = live_state[name]
++                new = tensor.to(device="cpu", dtype=target.dtype)
++                changed += not torch.equal(target.cpu(), new)
++                target.copy_(new)
++                if not torch.equal(target.cpu(), new):
++                    raise RuntimeError(f"weight update: {name} reads back different values after the copy")
++        return len(loaded), len(fresh_state) - len(loaded), changed
++
+     def areal_update_weights(self, model_path):
+         logger.info(f"start update weights, {model_path}", flush=True)
+         try:
+@@ -74,6 +133,11 @@ class VLLMWorkerExtension:
+                     set_current_vllm_config(self.model_runner.vllm_config),
+                 ):
+                     self.model_runner.reload_weights(weights_path=model_path)
++            elif not hasattr(self.model_runner, "model_config"):
++                # vLLM Neuron's model runner keeps no model_config and its models
++                # load an HF checkpoint themselves (TP sharding included).
++                with set_current_vllm_config(self.model_runner.vllm_config):
++                    self._areal_reload_neuron_weights(model_path)
+             else:
+                 self.model_runner.model_config.model = model_path
+                 model_loader = get_model_loader(
+diff --git a/areal/infra/platforms/__init__.py b/areal/infra/platforms/__init__.py
+index 7aee978..b9a9d95 100644
+--- a/areal/infra/platforms/__init__.py
++++ b/areal/infra/platforms/__init__.py
+@@ -12,6 +12,7 @@ import areal.utils.logging as logging
+ 
+ from .cpu import CpuPlatform
+ from .cuda import CudaPlatform
++from .neuron import NeuronPlatform, is_neuron_available
+ from .npu import NPUPlatform
+ from .platform import Platform
+ from .rocm import ROCmPlatform
+@@ -31,9 +32,10 @@ def _init_platform() -> Platform:
+     Priority:
+     1. CUDA (NVIDIA)
+     2. ROCm (AMD)
+-    3. NPU (if torch_npu is installed)
+-    4. XPU (Intel)
+-    5. CPU (fallback)
++    3. Neuron (if torch_neuronx is installed)
++    4. NPU (if torch_npu is installed)
++    5. XPU (Intel)
++    6. CPU (fallback)
+     Returns:
+         An instance of a subclass of Platform corresponding to the detected hardware.
+     """
+@@ -49,6 +51,9 @@ def _init_platform() -> Platform:
+             return ROCmPlatform()
+         logger.warning("Unrecognized CUDA device. Falling back to UnknownPlatform.")
+         return UnknownPlatform()
++    elif is_neuron_available():
++        logger.info("Initializing Neuron platform (AWS Trainium).")
++        return NeuronPlatform()
+     elif is_npu_available:
+         logger.info("Initializing NPU platform (NPU).")
+         return NPUPlatform()
+diff --git a/areal/infra/platforms/neuron.py b/areal/infra/platforms/neuron.py
+new file mode 100644
+index 0000000..f801abd
+--- /dev/null
++++ b/areal/infra/platforms/neuron.py
+@@ -0,0 +1,59 @@
++# SPDX-License-Identifier: Apache-2.0
++
++import gc
++import importlib.util
++
++import torch
++
++from .platform import Platform
++
++
++def is_neuron_available() -> bool:
++    """True when the TorchNeuron backend (``torch_neuronx``) is installed and has a device."""
++    if importlib.util.find_spec("torch_neuronx") is None:
++        return False
++    import torch_neuronx  # noqa: F401  registers the "neuron" device
++
++    module = getattr(torch, "neuron", None)
++    return module is not None and module.device_count() > 0
++
++
++class NeuronPlatform(Platform):
++    """AWS Trainium through the TorchNeuron backend (torch device ``neuron``)."""
++
++    device_name: str = "AWS Trainium"
++    device_type: str = "neuron"
++    dispatch_key: str = "PrivateUse1"
++    ray_device_key: str = "neuron_cores"
++    device_control_env_var: str = "NEURON_RT_VISIBLE_CORES"
++    ray_experimental_noset: str = ""
++    communication_backend: str = "neuron"
++
++    def clear_memory(self) -> None:
++        self.synchronize()
++        gc.collect()
++        empty_cache = getattr(torch.neuron, "empty_cache", None)
++        if empty_cache is not None:
++            empty_cache()
++
++    @classmethod
++    def clear_cublas_workspaces(cls) -> None:
++        pass
++
++    @classmethod
++    def set_allocator_settings(cls) -> None:
++        pass
++
++    @classmethod
++    def get_custom_env_vars(cls) -> dict:
++        return {}
++
++    @classmethod
++    def update_env_vars_for_visible_devices(
++        cls, env_vars: dict, gpu_ranks: list
++    ) -> None:
++        env_vars[cls.device_control_env_var] = ",".join(map(str, gpu_ranks))
++
++    @classmethod
++    def synchronize(cls) -> None:
++        torch.accelerator.synchronize()
+diff --git a/areal/utils/functional/vocab_parallel.py b/areal/utils/functional/vocab_parallel.py
+index 6919f62..ba8a911 100644
+--- a/areal/utils/functional/vocab_parallel.py
++++ b/areal/utils/functional/vocab_parallel.py
+@@ -8,7 +8,7 @@ from typing import TypeVar
+ import torch
+ from torch import distributed as dist
+ 
+-from areal.infra.platforms import is_npu_available
++from areal.infra.platforms import is_neuron_available, is_npu_available
+ 
+ T = TypeVar("T", torch.Tensor, tuple[torch.Tensor, torch.Tensor])
+ 
+@@ -31,7 +31,8 @@ def _gather_logprobs_entropy(
+ 
+ 
+ def _should_use_torch_compile() -> bool:
+-    return not is_npu_available
++    # Inductor generates no code for the NPU and Neuron devices.
++    return not (is_npu_available or is_neuron_available())
+ 
+ 
+ if _should_use_torch_compile():

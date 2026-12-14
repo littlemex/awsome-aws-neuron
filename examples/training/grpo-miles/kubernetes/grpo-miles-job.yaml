@@ -23,10 +23,6 @@ spec:
         - name: grpo
           image: MILES_NEURON_IMAGE
           workingDir: /root/miles
-          # The Neuron runtime pins host memory and Kubernetes has no ulimit field, so the container raises
-          # its memlock limit itself, which needs privileged.
-          securityContext:
-            privileged: true
           env:
             - name: PYTHONPATH
               value: /root/miles:/opt/launch
@@ -44,7 +40,8 @@ spec:
           args:
             - |
               set -euo pipefail
-              ulimit -l unlimited
+              # The Neuron runtime pins host memory; the container runtime must give an unlimited memlock limit.
+              [ "$(ulimit -l)" = unlimited ] || { echo "[ERROR] memlock limit is $(ulimit -l), not unlimited"; exit 1; }
               L=/work/logs; mkdir -p $L
               COMMON="--model-dir /work/models --data-dir /work/datasets --weight-sync-dir /work/weight_sync \
                 --engine-compile-cache-dir /work/cache/sglang-neuron --engine-first-core $ENGINE_FIRST_CORE --run-id $RUN_ID"

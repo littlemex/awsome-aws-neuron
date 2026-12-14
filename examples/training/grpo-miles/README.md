@@ -25,7 +25,7 @@ It is a smoke test: two rollouts of two prompts with two samples each and 64 res
 - The node group advertises the `aws.amazon.com/neuron` resource (Neuron device plugin); the Job requests one device and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint.
 - The pod downloads the model and the dataset, so it needs outbound access to the Hugging Face Hub.
 - With no Trainium node (outside a Capacity Block window, or after a Spot interruption) the pod stays `Pending` and `run.sh` ends as not passed at its timeout; look at `kubectl describe pod -l job-name=grpo-miles`.
-- The Job runs one privileged container (it raises its own memlock limit; see #23), so the namespace must admit privileged pods. It requests 10 CPUs and 110 GiB of memory, mounts a 32 GiB memory-backed `/dev/shm`, and uses up to 100 GiB of ephemeral storage. The verified trn2.3xlarge node had 11.9 CPUs, about 124 GiB of memory and about 179 GiB of ephemeral storage allocatable.
+- The container runtime gives containers an unlimited memlock limit, which the Neuron runtime needs to pin host memory. The Job checks the limit before anything else and stops when it is not unlimited; the container is not privileged. The verified node ran Amazon Linux 2023 with containerd 2.3, which gives one. The Job requests 10 CPUs and 110 GiB of memory, mounts a 32 GiB memory-backed `/dev/shm`, and uses up to 100 GiB of ephemeral storage. The verified trn2.3xlarge node had 11.9 CPUs, about 124 GiB of memory and about 179 GiB of ephemeral storage allocatable.
 
 ## Build the image
 
@@ -46,7 +46,7 @@ The image is about 13 GB. The image of the verified runs below was built with Bu
 
 ## Run on Amazon EKS
 
-With the image from the build above, `run.sh` creates the ConfigMap with the launcher, starts the Job on the current `kubectl` context, waits for it, and writes `grpo-miles-result.json` and the full pod log to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). Keep `RESULT_DIR` outside the checkout, so that a second run still starts from a clean tree.
+With the image from the build above, `run.sh` creates the ConfigMap with the launcher, starts the Job on the current `kubectl` context, waits for it, and writes `grpo-miles-result.json` and the full pod log to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). `RESULT_DIR` defaults to `~/awsome-aws-neuron-results`; keep it outside the checkout, because `run.sh` refuses to run on uncommitted changes.
 
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
@@ -58,7 +58,7 @@ cd awsome-aws-neuron/examples/training/grpo-miles
 ./run.sh
 ```
 
-The result file holds the rollout ids, the gradient norm of every step, the time of every weight sync from the trainer into the engine, and the checks `all_rollouts_ran`, `gradient_nonzero`, `weights_synced_every_rollout` and `scripts_match_checkout`, then `"passed": true`.
+The result file holds the rollout ids, the gradient norm of every step, the time of every weight sync from the trainer into the engine, and the checks `all_rollouts_ran`, `gradient_nonzero`, `weights_synced_every_rollout`, `reward_logged_every_rollout` and `scripts_match_checkout`, then `"passed": true`.
 
 The engine compiles its graphs before it reports healthy, and the trainer compiles on its first step, so most of a 30-minute smoke run is compilation. The pod log ends with the rollout metrics, the time of each weight sync, and the last line. Example output; the numbers differ from run to run:
 
@@ -68,7 +68,7 @@ update_weights_time': 1.9337739944458008
 [DONE] miles GRPO finished 2 rollouts
 ```
 
-The launcher replaces miles' GSM8K reward with `digits_reward.py`. At 64 tokens a 0.6B model almost never writes a boxed answer, so the GSM8K reward is 0 for every sample, the group-relative advantage is 0, and the policy gradient is exactly 0 (`train/grad_norm` 0.0). The share of digit characters differs between the samples of a group, so the gradient is not zero and the weights move. `rollout/rewards`, and the `rewards` field of the result file that copies it, is miles' reward after the normalization within each group, so it averages to about 0; the raw reward is `rollout/raw_reward_filtered` in the log, about 0.05. The run shows that rollout, training and weight sync complete, not that the policy improves.
+The launcher replaces miles' GSM8K reward with `digits_reward.py`. At 64 tokens a 0.6B model almost never writes a boxed answer, so the GSM8K reward is 0 for every sample, the group-relative advantage is 0, and the policy gradient is exactly 0 (`train/grad_norm` 0.0). The share of digit characters differs between the samples of a group, so the gradient is not zero and the weights move. The `raw_rewards` field of the result file is `rollout/raw_reward`, the reward before miles normalizes it within each group; `rollout/rewards` in the log is the normalized reward, so it averages to about 0. The run shows that rollout, training and weight sync complete, not that the policy improves.
 
 ## Remove
 
@@ -84,7 +84,7 @@ kubectl delete configmap grpo-miles-launch
 - miles' Dockerfile at this commit builds on [`pytorch-inference-sglang-neuron:v0.1.0-neuron-py314-sdk-2.33.0-ubuntu26.04`](https://github.com/radixark/miles/blob/daa739af0fe31a6f28aa5c503161f274d36e7d85/docker/Dockerfile.neuron#L8), so this example runs on 2.33 while the other examples in this directory run on 2.34.
 - miles' Trainium path patches sglang-neuron's weight sync at build time with a patch that ships in the miles repository; this example does not add or change any patch.
 - One trn2.3xlarge: the trainer and the engine share one device, two logical cores each. Multi-node and trn2.48xlarge are not covered.
-- The GSM8K parquet files are downloaded from `openai/gsm8k`, and Qwen/Qwen3-0.6B by the launcher, without a pinned revision. The image is referenced by the tag you build; the digest that ran is recorded under `images` in the result file. Tracked in #25.
+- The image is referenced by the tag you build; the digest that ran is recorded under `images` in the result file.
 - The checks are read from the trainer's log: `weights_synced_every_rollout` shows that miles logged a weight-update time for every rollout, not that the engine's weights were compared with the trainer's, and the result file does not record the device of the trainer or the engine. Tracked in #26.
 
 ## Verified environment
@@ -92,3 +92,4 @@ kubectl delete configmap grpo-miles-launch
 | Date | Neuron SDK | Instance | Orchestrator | Image | Result | Verified in |
 |---|---|---|---|---|---|---|
 | 2026-12-14 | 2.33.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | miles `daa739af`, `docker/Dockerfile.neuron` (`sha256:d3fe6dde4cf4…`) | 2 rollouts, grad norm 12.23 and 11.39, weight sync 20.90 s on the first and 1.93 s on the second, 29 minutes | #3 |
+| 2026-12-14 | 2.33.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | miles `daa739af`, `docker/Dockerfile.neuron` (`sha256:d3fe6dde4cf4…`) | 2 rollouts, not privileged, grad norm 12.38 and 13.02, weight sync 21.07 s on the first and 1.96 s on the second, 30 minutes | #17 |

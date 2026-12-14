@@ -14,10 +14,11 @@ from huggingface_hub import hf_hub_download
 
 SYSTEM_PROMPT = "You are a helpful assistant. Please put the answer within \\boxed{}."
 SOURCE_REPO = "openai/gsm8k"
+SOURCE_REVISION = "740312add88f781978c0658806c59bc2815b9866"
 
 
 def convert(split: str, out_dir: Path) -> int:
-    src = hf_hub_download(SOURCE_REPO, f"main/{split}-00000-of-00001.parquet", repo_type="dataset")
+    src = hf_hub_download(SOURCE_REPO, f"main/{split}-00000-of-00001.parquet", repo_type="dataset", revision=SOURCE_REVISION)
     df = pd.read_parquet(src)
     df["label"] = df["answer"].str.split("####").str[-1].str.strip()
     df["messages"] = [

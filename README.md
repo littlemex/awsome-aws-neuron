@@ -35,7 +35,7 @@ what actually exists today — not what is planned.
 | --- | --- |
 | `architectures/amazon-eks` — single-node Amazon EKS cluster with a Trainium (`trn2.3xlarge`) node group, Capacity Block and Spot variants | In progress |
 | `architectures/` — SageMaker HyperPod (EKS/Slurm), AWS PCS, AWS ParallelCluster | Planned |
-| [`examples/training/`](./examples/training) — GRPO examples for plain PyTorch, TRL and miles on one trn2.3xlarge | In progress |
+| [`examples/training/`](./examples/training) — GRPO examples for plain PyTorch, TRL, miles, AReaL, SkyRL and verl on one trn2.3xlarge | In progress |
 | `examples/inference/` | Planned |
 | `examples/use-cases/` | Planned |
 | `micro-benchmarks/` | Planned |

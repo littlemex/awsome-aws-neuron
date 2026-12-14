@@ -22,7 +22,7 @@ It is a smoke test, not a training recipe: the Job runs two steps of four comple
 
 ## Run on Amazon EKS
 
-`run.sh` creates the ConfigMap with the scripts, starts the Job on the current `kubectl` context, waits for it, and writes `grpo-pytorch-result.json` and the full pod log to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). Keep `RESULT_DIR` outside the checkout, so that a second run still starts from a clean tree.
+`run.sh` creates the ConfigMap with the scripts, starts the Job on the current `kubectl` context, waits for it, and writes `grpo-pytorch-result.json` and the full pod log to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). `RESULT_DIR` defaults to `~/awsome-aws-neuron-results`; keep it outside the checkout, because `run.sh` refuses to run on uncommitted changes.
 
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
@@ -93,10 +93,10 @@ kubectl delete configmap grpo-pytorch-scripts
 
 - The first step's compilation dominates a short run. The compiled graphs are kept in the container's Neuron cache and are lost with the pod.
 - `transformers` `generate` runs the decode loop in eager mode one token at a time; it is a correctness baseline, not a fast rollout.
-- The GSM8K parquet files are downloaded from `openai/gsm8k` without a pinned revision. The container image is referenced by tag; the digest that ran is recorded under `images` in the result file. Tracked in #25.
 
 ## Verified environment
 
 | Date | Neuron SDK | Instance | Orchestrator | Container | Result | Verified in |
 |---|---|---|---|---|---|---|
 | 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps, grad norm 55.0 and 20.63, weights updated, 15 minutes | #3 |
+| 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps, grad norm 41.5 and 18.25, weights updated, 15 minutes, pinned inputs | #17 |
