@@ -17,6 +17,9 @@ export VERL_LOGGING_LEVEL=INFO
 ifaces=(/sys/class/infiniband/*)
 [ "${#ifaces[@]}" -eq 1 ] && [ -e "${ifaces[0]}" ] || { echo "[ERROR] expected one EFA interface, found: ${ifaces[*]}"; exit 1; }
 export FI_EFA_IFACE=$(basename "${ifaces[0]}")
+# vLLM Neuron pins its worker CPUs to the EFA interface of the same trn2.48xlarge table and stops when that PCI
+# address has none; the pinning is a CPU optimization, which its error message says to skip on such instances.
+export NEURON_SKIP_EFA_AFFINITY=1
 echo "[GRPO] EFA interface $FI_EFA_IFACE, NeuronCores ${NEURON_RT_VISIBLE_CORES:-all}"
 export DATA_DIR=/work/data MODEL_DIR=/work/model CONFIG_PATH=/opt/grpo CONFIG_NAME=neuron_gsm8k RUN_DIR=/work/run
 # Ray counts one CPU per actor. With the trainer, the rollout replica, the task runner, the reward, agent-loop and
