@@ -19,7 +19,10 @@ ifaces=(/sys/class/infiniband/*)
 export FI_EFA_IFACE=$(basename "${ifaces[0]}")
 echo "[GRPO] EFA interface $FI_EFA_IFACE, NeuronCores ${NEURON_RT_VISIBLE_CORES:-all}"
 export DATA_DIR=/work/data MODEL_DIR=/work/model CONFIG_PATH=/opt/grpo CONFIG_NAME=neuron_gsm8k RUN_DIR=/work/run
-bash /opt/plugin/scripts/accelerators/neuron/run_neuron.sh
+# Ray counts one CPU per actor. With the trainer, the rollout replica, the task runner, the reward, agent-loop and
+# load-balancer workers, the trn2.3xlarge's 12 vCPUs run out before the rollout's placement group is granted and
+# the run waits forever; the actors are mostly idle, so Ray is told there are 32.
+bash /opt/plugin/scripts/accelerators/neuron/run_neuron.sh ray_kwargs.ray_init.num_cpus=32
 status=$?
 "$VERL_NEURON_PYTHON" /opt/grpo/verl_result.py /work/run/train.log 2 /work/environment.json /work/result.json
 "$VERL_NEURON_PYTHON" /opt/grpo/result_line.py /work/result.json /opt/grpo
