@@ -48,7 +48,10 @@ sed -i 's/"TransferQueue": "0\.1\.11"/"TransferQueue": "0.1.12"/' /opt/plugin/sc
 grep -q 'TransferQueue==0.1.12' /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh \
   && grep -q '"TransferQueue": "0.1.12"' /opt/plugin/scripts/accelerators/neuron/check_neuron_environment.py \
   || { echo "[ERROR] the TransferQueue pins of the plugin moved; revisit setup.sh"; exit 1; }
-bash /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh "$ENV_ROOT" > /work/setup-env.log 2>&1 \
+# The installer ends with an import check that loads TorchXLA, which links against libpython3.12.so; the
+# installer links it into venv/lib, which the guide puts on LD_LIBRARY_PATH only after installation.
+LD_LIBRARY_PATH="$ENV_ROOT/venv/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  bash /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh "$ENV_ROOT" > /work/setup-env.log 2>&1 \
   || { tail -50 /work/setup-env.log; exit 1; }
 PY="$ENV_ROOT/venv/bin/python"
 
