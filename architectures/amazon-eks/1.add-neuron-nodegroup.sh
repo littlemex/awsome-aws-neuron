@@ -5,6 +5,7 @@
 #   CAPACITY_TYPE=SPOT ./1.add-neuron-nodegroup.sh
 #   CAPACITY_TYPE=CAPACITY_BLOCK CAPACITY_RESERVATION_ID=cr-0123456789abcdef0 ./1.add-neuron-nodegroup.sh
 #   EFA_INTERFACES=1 CAPACITY_TYPE=SPOT ./1.add-neuron-nodegroup.sh   # attach EFA and install its device plugin
+#   INSTANCE_TYPE=trn2.48xlarge EFA_INTERFACES=16 CAPACITY_TYPE=CAPACITY_BLOCK CAPACITY_RESERVATION_ID=cr-... ./1.add-neuron-nodegroup.sh
 set -euo pipefail
 : "${AWS_REGION:?set AWS_REGION}" "${CLUSTER_NAME:?set CLUSTER_NAME}" "${CAPACITY_TYPE:?set CAPACITY_TYPE (CAPACITY_BLOCK, SPOT or ON_DEMAND)}"
 SUFFIX=$(echo "$CAPACITY_TYPE" | tr 'A-Z_' 'a-z-')

@@ -46,6 +46,13 @@ Add a Spot node group of one trn2.3xlarge:
 CAPACITY_TYPE=SPOT ./1.add-neuron-nodegroup.sh
 ```
 
+Add a node group of one trn2.48xlarge with all 16 EFA interfaces on a Capacity Block:
+
+```bash
+export CAPACITY_RESERVATION_ID=cr-0123456789abcdef0
+INSTANCE_TYPE=trn2.48xlarge EFA_INTERFACES=16 CAPACITY_TYPE=CAPACITY_BLOCK ./1.add-neuron-nodegroup.sh
+```
+
 Add a node group on a Capacity Block. Create it after the block has started; before that, the instances cannot launch and the stack fails. `NODE_COUNT=0` creates the node group and the device plugin without nodes:
 
 ```bash
@@ -118,8 +125,9 @@ A Capacity Block node group stack is deleted the same way, with its own stack na
 
 ## Known limits
 
-- Only trn2.3xlarge, one node per node group, has been run with this template. Larger instance types need their row in the template's `NeuronDevices` mapping and more than one EFA interface in the launch template, and are not supported yet.
-- `EFA_INTERFACES=1` attaches the trn2.3xlarge's one EFA interface in place of the default network interface, with the cluster security group, and installs the EFA device plugin chart `aws-efa-k8s-device-plugin` once per cluster. The bootstrap then also waits for `vpc.amazonaws.com/efa`. A managed node group cannot change its launch template and its size in one update: change `EFA_INTERFACES` with `NODE_COUNT=0` first, then set the count.
+- trn2.3xlarge and trn2.48xlarge, one node per node group, have been run with this template. Other instance types need their row in the template's `NeuronDevices` mapping, with their device and EFA interface counts.
+- `EFA_INTERFACES` is 0 or the instance type's full EFA interface count: 1 on trn2.3xlarge, 16 on trn2.48xlarge (one per network card). The first EFA interface replaces the default network interface and carries the node's IP address, with the cluster security group; on trn2.48xlarge the other 15 cards get an EFA-only interface each, which takes no IP address. The template installs the EFA device plugin chart `aws-efa-k8s-device-plugin` once per cluster, and the bootstrap then also waits for that many `vpc.amazonaws.com/efa`. A managed node group cannot change its launch template and its size in one update: change `EFA_INTERFACES` with `NODE_COUNT=0` first, then set the count.
+- On trn2.3xlarge the EFA interface can be attached, but Neuron does not use EFA on that instance type ([Trn2 architecture](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/trn2-arch.html): "the trn2.3xlarge does not use NeuronLink interconnect or EFA networking"), and registering Neuron device memory with it fails. Use trn2.48xlarge for anything that moves device memory over EFA, within one node or across nodes.
 - There is no autoscaler: a node group has a fixed size, set with `NODE_COUNT`.
 - The bootstrap's CodeBuild role is cluster-admin on the cluster through an EKS access entry, and reaches the cluster's public API endpoint.
 
