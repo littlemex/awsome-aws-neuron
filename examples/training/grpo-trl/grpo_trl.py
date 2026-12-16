@@ -62,6 +62,25 @@ def digits_reward(completions, **_):
     return [sum(ch.isdigit() for ch in t) / max(len(t), 1) for t in texts]
 
 
+def evaluate(trainer, a) -> dict:
+    """Greedy accuracy on the first a.eval_n rows of a.eval_data, one prompt at a time with a fixed-length cache."""
+    tok, model = trainer.processing_class, trainer.model
+    df = pd.read_parquet(a.eval_data).head(a.eval_n)
+    model.eval()
+    right, answers = 0, []
+    with torch.no_grad():
+        for msgs, label in zip(df["messages"], df["label"]):
+            ids = tok.apply_chat_template(list(msgs), add_generation_prompt=True, enable_thinking=False,
+                                          return_tensors="pt").to(model.device)
+            out = model.generate(ids, max_new_tokens=a.max_completion, do_sample=False, cache_implementation="static")
+            text = tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
+            ok = boxed_reward([text], [label])[0] == 1.0
+            right += ok
+            answers.append(ok)
+    model.train()
+    return {"n": len(df), "correct": int(right), "accuracy": right / max(len(df), 1), "per_item": answers}
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--model", required=True)
@@ -74,14 +93,19 @@ def main() -> None:
     p.add_argument("--run", default=os.environ.get("RL_RUN", "grpo-trl"))
     p.add_argument("--result-file", default=os.environ.get("RL_RESULT_FILE", ""),
                    help="when set, the device, the per-step metrics and the pass checks are written there as JSON")
+    p.add_argument("--train-rows", type=int, default=8, help="training prompts taken from the head of --data")
+    p.add_argument("--max-completion", type=int, default=32)
+    p.add_argument("--lr", type=float, default=1e-6)
+    p.add_argument("--eval-data", default="", help="when set, greedy accuracy on its first --eval-n rows before and after")
+    p.add_argument("--eval-n", type=int, default=100)
     a = p.parse_args()
 
-    df = pd.read_parquet(a.data).head(8)
+    df = pd.read_parquet(a.data).head(a.train_rows)
     ds = Dataset.from_dict({"prompt": [list(m) for m in df["messages"]], "label": list(df["label"])})
     # TRL loads a model given by path with device_map="auto" on any non-CPU device, which spreads it over every
     # visible NeuronCore (4 on a trn2.3xlarge); device_map=None keeps the whole model on the trainer's device.
     cfg = GRPOConfig(output_dir=a.out, max_steps=a.steps, per_device_train_batch_size=a.group, num_generations=a.group,
-                     max_completion_length=32, learning_rate=1e-6, logging_steps=1, report_to=[],
+                     max_completion_length=a.max_completion, learning_rate=a.lr, logging_steps=1, report_to=[],
                      bf16=True, use_vllm=False, save_strategy="no", dataloader_num_workers=0,
                      model_init_kwargs={"device_map": None})
     record = RecordSteps()
@@ -90,7 +114,10 @@ def main() -> None:
     print("[INFO] trainer device:", trainer.accelerator.device, "model device:", next(trainer.model.parameters()).device,
           flush=True)
     before = next(trainer.model.parameters()).detach().float().cpu().clone()
+    acc_before = evaluate(trainer, a) if a.eval_data else None
     trainer.train()
+    acc_after = evaluate(trainer, a) if a.eval_data else None
+    print("[EVAL]", json.dumps({"before": acc_before, "after": acc_after}), flush=True)
     moved = (next(trainer.model.parameters()).detach().float().cpu() - before).abs().max().item()
     if a.result_file:
         device = str(next(trainer.model.parameters()).device)
@@ -100,7 +127,7 @@ def main() -> None:
                                           for s in record.steps),
                   "weights_moved": moved > 0}
         with open(a.result_file, "w") as f:
-            json.dump({"device": device, "steps": record.steps, "max_param_change": moved, "checks": checks}, f)
+            json.dump({"device": device, "eval_before": acc_before, "eval_after": acc_after, "steps": record.steps, "max_param_change": moved, "checks": checks}, f)
     print("[DONE] TRL GRPOTrainer finished", a.steps, "steps on", next(trainer.model.parameters()).device)
 
 
