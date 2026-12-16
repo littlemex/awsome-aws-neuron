@@ -48,15 +48,20 @@ sed -i 's/"TransferQueue": "0\.1\.11"/"TransferQueue": "0.1.12"/' /opt/plugin/sc
 grep -q 'TransferQueue==0.1.12' /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh \
   && grep -q '"TransferQueue": "0.1.12"' /opt/plugin/scripts/accelerators/neuron/check_neuron_environment.py \
   || { echo "[ERROR] the TransferQueue pins of the plugin moved; revisit setup.sh"; exit 1; }
-# The installer ends with an import check that loads TorchXLA, which links against libpython3.12.so; the
-# installer links it into venv/lib, which the guide puts on LD_LIBRARY_PATH only after installation.
-LD_LIBRARY_PATH="$ENV_ROOT/venv/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+# The installer ends with an import check of the training engine. It needs the settings the guide sets only
+# after installation: venv/lib on LD_LIBRARY_PATH (TorchXLA links against the libpython3.12.so the installer
+# puts there), and no vLLM plugin and no automatic torch device backend, which would load vLLM Neuron's runtime
+# beside the training runtime in that one process.
+LD_LIBRARY_PATH="$ENV_ROOT/venv/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" VLLM_PLUGINS="" TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
   bash /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh "$ENV_ROOT" > /work/setup-env.log 2>&1 \
   || { tail -50 /work/setup-env.log; exit 1; }
 PY="$ENV_ROOT/venv/bin/python"
 
 # The model and verl's own GSM8K preprocessing, both pinned. verl's script loads openai/gsm8k without a
 # revision; the revision is passed to every load.
+# The guide's settings for data preparation: the controller role, no vLLM plugin, no automatic device backend.
+export VERL_PLATFORM=aws VERL_NEURON_PROCESS_ROLE=controller VLLM_PLUGINS="" TORCH_DEVICE_BACKEND_AUTOLOAD=0
+export LD_LIBRARY_PATH="$ENV_ROOT/venv/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 "$PY" -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-0.6B', revision='${MODEL_REVISION}', local_dir='/work/model')"
 "$PY" -c "
 import datasets, functools, runpy, sys

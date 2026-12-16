@@ -7,7 +7,10 @@ ENV_ROOT=/work/neuron-env
 export VIRTUAL_ENV="$ENV_ROOT/venv" PATH="$ENV_ROOT/venv/bin:$PATH"
 export VERL_NEURON_PYTHON="$VIRTUAL_ENV/bin/python"
 export LD_LIBRARY_PATH="$VIRTUAL_ENV/lib:/opt/aws/neuron/lib:/opt/aws/neuron/cuda-stubs:/opt/amazon/efa/lib:/opt/amazon/efa/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export VERL_PLATFORM=aws VERL_NEURON_PROCESS_ROLE=controller TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS=""
+export VERL_PLATFORM=aws TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS=""
+# The environment check imports the training engine, which the controller role refuses, so it runs first.
+"$VERL_NEURON_PYTHON" /opt/plugin/scripts/accelerators/neuron/check_neuron_environment.py > /work/environment.json || exit 1
+export VERL_NEURON_PROCESS_ROLE=controller
 export VERL_LOGGING_LEVEL=INFO
 # The plugin finds the EFA interface of a NeuronCore from a table of trn2.48xlarge PCI addresses. A pod sees only
 # the interface the EFA device plugin gave it, so name that one.
@@ -15,7 +18,6 @@ ifaces=(/sys/class/infiniband/*)
 [ "${#ifaces[@]}" -eq 1 ] && [ -e "${ifaces[0]}" ] || { echo "[ERROR] expected one EFA interface, found: ${ifaces[*]}"; exit 1; }
 export FI_EFA_IFACE=$(basename "${ifaces[0]}")
 echo "[GRPO] EFA interface $FI_EFA_IFACE, NeuronCores ${NEURON_RT_VISIBLE_CORES:-all}"
-"$VERL_NEURON_PYTHON" /opt/plugin/scripts/accelerators/neuron/check_neuron_environment.py > /work/environment.json || exit 1
 export DATA_DIR=/work/data MODEL_DIR=/work/model CONFIG_PATH=/opt/grpo CONFIG_NAME=neuron_gsm8k RUN_DIR=/work/run
 bash /opt/plugin/scripts/accelerators/neuron/run_neuron.sh
 status=$?
