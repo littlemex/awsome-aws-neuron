@@ -9,7 +9,7 @@
 | Rollout replica | rollout | vLLM Neuron behind verl's HTTP server, tensor parallelism 2 |
 | Checkpoint engine | weight sync | `neuron_nixl`: after every step the new weights go from the trainer's HBM to the rollout's HBM over NIXL with the LIBFABRIC (EFA) backend |
 
-The four logical NeuronCores of the trn2.3xlarge (two physical cores each, `NEURON_LOGICAL_NC_CONFIG=2`) are split two for the trainer and two for the rollout. It is a smoke test: two GRPO steps of four GSM8K prompts with two responses each, Qwen3-0.6B, as in the guide.
+The four logical NeuronCores of the trn2.3xlarge (two physical cores each, `NEURON_LOGICAL_NC_CONFIG=2`) are split two for the trainer and two for the rollout. It is a smoke test: two GRPO steps of four GSM8K prompts with two responses each, Qwen3-0.6B, as in the guide. On trn2.3xlarge the run stops at the first weight synchronization, before step 1, because the EFA device cannot register Neuron HBM (see [Known limits](#known-limits)).
 
 | File | Purpose |
 |---|---|
@@ -86,10 +86,10 @@ kubectl delete configmap grpo-verl-scripts
 - vLLM Neuron pins its workers' CPUs to the EFA interface it looks up in the same trn2.48xlarge table, and stops when that PCI address has no EFA device. The pinning is a CPU optimization, so `grpo.sh` sets `NEURON_SKIP_EFA_AFFINITY=1`, as the error message suggests.
 - `neuron_nixl` registers each worker's HBM slot with EFA through NIXL LIBFABRIC and has no fallback. On trn2.3xlarge the EFA device rejects the registration of Neuron HBM (`fi_mr_reg ... Invalid argument`, `REG_MR err -22` in the kernel log) at every size from 1 MiB to 128 MiB, while host memory registers; the [Trn2 architecture page](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/trn2-arch.html) states that trn2.3xlarge does not use EFA networking. The run therefore stops at the first weight synchronization, before step 1, on trn2.3xlarge.
 - The plugin's guide lists what its Neuron backend does not support: context, expert and pipeline parallelism, packed inputs, offloading, MoE, quantization, learned critics, multimodal inputs, colocated rollout and multi-node jobs.
-- One trn2.3xlarge. trn2.48xlarge and multi-node are not covered by this example.
+- `neuron_nixl` needs an instance whose EFA interfaces sit next to its Neuron devices, such as trn2.48xlarge. This example has not been verified on trn2.48xlarge or on multiple nodes.
 
 ## Verified environment
 
 | Date | Neuron SDK | Instance | Orchestrator | Containers | Upstream | Result | Verified in |
 |---|---|---|---|---|---|---|---|
-| not yet verified | 2.34.0 | trn2.3xlarge, 1 node | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3e…`) | verl-hardware-plugin `85af1ca`, verl v0.10.0 | | |
+| 2026-12-16 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3e…`) | verl-hardware-plugin `85af1ca`, verl v0.10.0 | Stopped before step 1: the EFA device rejects the registration of Neuron HBM (`fi_mr_reg ... Invalid argument`), in line with the [Trn2 architecture page](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/trn2-arch.html): "the trn2.3xlarge does not use NeuronLink interconnect or EFA networking" | |
