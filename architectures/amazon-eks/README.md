@@ -118,7 +118,8 @@ A Capacity Block node group stack is deleted the same way, with its own stack na
 
 ## Known limits
 
-- Only trn2.3xlarge, one node per node group, has been run with this template. Larger instance types need their row in the template's `NeuronDevices` mapping and EFA interfaces in the launch template, and are not supported yet.
+- Only trn2.3xlarge, one node per node group, has been run with this template. Larger instance types need their row in the template's `NeuronDevices` mapping and more than one EFA interface in the launch template, and are not supported yet.
+- `EFA_INTERFACES=1` attaches the trn2.3xlarge's one EFA interface in place of the default network interface, with the cluster security group, and installs the EFA device plugin chart `aws-efa-k8s-device-plugin` once per cluster. The bootstrap then also waits for `vpc.amazonaws.com/efa`. A managed node group cannot change its launch template and its size in one update: change `EFA_INTERFACES` with `NODE_COUNT=0` first, then set the count.
 - There is no autoscaler: a node group has a fixed size, set with `NODE_COUNT`.
 - The bootstrap's CodeBuild role is cluster-admin on the cluster through an EKS access entry, and reaches the cluster's public API endpoint.
 

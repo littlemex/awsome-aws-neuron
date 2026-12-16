@@ -35,12 +35,15 @@ Metadata:
           - CapacityReservationId
           - NodeCount
           - RootVolumeSize
+          - EfaInterfaces
+          - ClusterSecurityGroupId
       - Label:
           default: Versions
         Parameters:
           - NeuronHelmChartVersion
           - KubectlVersion
           - HelmVersion
+          - EfaDevicePluginChartVersion
 
 Parameters:
   ClusterName:
@@ -96,6 +99,22 @@ Parameters:
     Description: >-
       Root volume in GiB. Neuron container images are 8 to 13 GB, and a node that pulls two of them on the
       default 20 GiB volume evicts its own pods.
+  EfaInterfaces:
+    Type: Number
+    Default: 0
+    AllowedValues: [0, 1]
+    Description: >-
+      EFA interfaces per node. 1 attaches the instance's EFA interface (trn2.3xlarge has one) and installs the
+      EFA device plugin, which advertises vpc.amazonaws.com/efa; NIXL over LIBFABRIC needs it, also within one
+      node. 0 leaves the node without EFA.
+  ClusterSecurityGroupId:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^sg-[0-9a-f]{8,17}$
+    Description: >-
+      The cluster security group, the ClusterSecurityGroupId output of the cluster stack. Required when
+      EfaInterfaces is 1: the EFA interface replaces the default one and needs its security group, which must
+      allow all traffic to and from itself.
   NeuronHelmChartVersion:
     Type: String
     Default: 1.12.0
@@ -108,6 +127,10 @@ Parameters:
     Type: String
     Default: 3.19.0
     Description: Helm used by the bootstrap. 3.8 or later, for OCI charts.
+  EfaDevicePluginChartVersion:
+    Type: String
+    Default: v0.5.36
+    Description: Version of the aws-efa-k8s-device-plugin chart from https://aws.github.io/eks-charts, used when EfaInterfaces is 1.
 
 Rules:
   CapacityBlockNeedsReservation:
@@ -115,6 +138,11 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref CapacityReservationId, ""]]
         AssertDescription: CapacityType CAPACITY_BLOCK needs the Capacity Block's id in CapacityReservationId.
+  EfaNeedsSecurityGroup:
+    RuleCondition: !Equals [!Ref EfaInterfaces, "1"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ClusterSecurityGroupId, ""]]
+        AssertDescription: EfaInterfaces 1 needs the cluster security group in ClusterSecurityGroupId.
 
 Mappings:
   # Neuron devices per instance, which is the aws.amazon.com/neuron count the bootstrap waits for.
@@ -124,6 +152,7 @@ Mappings:
 Conditions:
   IsCapacityBlock: !Equals [!Ref CapacityType, CAPACITY_BLOCK]
   NodeCountZero: !Equals [!Ref NodeCount, 0]
+  UseEfa: !Equals [!Ref EfaInterfaces, "1"]
 
 Resources:
   NeuronLaunchTemplate:
@@ -148,6 +177,15 @@ Resources:
               VolumeType: gp3
               DeleteOnTermination: true
               Encrypted: true
+        NetworkInterfaces: !If
+          - UseEfa
+          - - DeviceIndex: 0
+              NetworkCardIndex: 0
+              InterfaceType: efa
+              Groups:
+                - !Ref ClusterSecurityGroupId
+              DeleteOnTermination: true
+          - !Ref AWS::NoValue
         MetadataOptions:
           HttpPutResponseHopLimit: 2
           HttpTokens: required
@@ -259,6 +297,10 @@ Resources:
             Value: !Ref HelmVersion
           - Name: NEURON_HELM_CHART_VERSION
             Value: !Ref NeuronHelmChartVersion
+          - Name: EFA_PER_NODE
+            Value: !Ref EfaInterfaces
+          - Name: EFA_CHART_VERSION
+            Value: !Ref EfaDevicePluginChartVersion
       Source:
         Type: NO_SOURCE
         BuildSpec: |
@@ -319,6 +361,26 @@ Resources:
                     fail "the cluster runs neuron chart $have and this stack pins $NEURON_HELM_CHART_VERSION; move the release with Helm first"
                   fi
 
+                  # The EFA device plugin is installed once per cluster like the Neuron one, and tolerates the
+                  # Neuron taint of these nodes; it runs only on the instance types its chart lists.
+                  if [ "$EFA_PER_NODE" -gt 0 ]; then
+                    STAGE="EFA device plugin install"
+                    have=$(helm list -n kube-system -f '^aws-efa-k8s-device-plugin$' -o json \
+                      | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r[0]["chart"].rsplit("-",1)[1] if r else "")') \
+                      || fail "helm list"
+                    if [ -z "$have" ]; then
+                      helm upgrade --install aws-efa-k8s-device-plugin aws-efa-k8s-device-plugin \
+                        --repo https://aws.github.io/eks-charts --version "$EFA_CHART_VERSION" --namespace kube-system \
+                        --set 'tolerations[0].key=aws.amazon.com/neuron' --set 'tolerations[0].operator=Exists' \
+                        --set 'tolerations[0].effect=NoSchedule' \
+                        --wait --timeout 5m || fail "helm install aws-efa-k8s-device-plugin"
+                    elif [ "$have" = "$EFA_CHART_VERSION" ]; then
+                      echo "EFA device plugin chart $have is already installed; leaving it alone"
+                    else
+                      fail "the cluster runs EFA device plugin chart $have and this stack pins $EFA_CHART_VERSION; move the release with Helm first"
+                    fi
+                  fi
+
                   STAGE="node capability check"
                   if [ "$NODE_COUNT" -eq 0 ]; then
                     send SUCCESS "device plugin installed; NodeCount is 0 so no node was checked"
@@ -329,22 +391,25 @@ Resources:
                     ready=$(kubectl get nodes -l "eks.amazonaws.com/nodegroup=$NODE_GROUP_NAME" -o json | python3 -c '
                   import json, os, sys
                   want = os.environ["NEURON_PER_NODE"]
+                  efa = os.environ["EFA_PER_NODE"]
                   nodes = json.load(sys.stdin)["items"]
                   ok = 0
                   for n in nodes:
                       ready = any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"].get("conditions", []))
-                      if ready and n["status"].get("allocatable", {}).get("aws.amazon.com/neuron") == want:
+                      alloc = n["status"].get("allocatable", {})
+                      efa_ok = efa == "0" or alloc.get("vpc.amazonaws.com/efa") == efa
+                      if ready and alloc.get("aws.amazon.com/neuron") == want and efa_ok:
                           ok += 1
                   print(f"{ok} {len(nodes)}")
                   ')
                     total=${ready#* }
                     ready=${ready%% *}
-                    echo "[$attempt/60] node group $NODE_GROUP_NAME: $ready of $total node(s) Ready and advertising $NEURON_PER_NODE aws.amazon.com/neuron; want $NODE_COUNT"
+                    echo "[$attempt/60] node group $NODE_GROUP_NAME: $ready of $total node(s) Ready and advertising $NEURON_PER_NODE aws.amazon.com/neuron and $EFA_PER_NODE vpc.amazonaws.com/efa; want $NODE_COUNT"
                     [ "$ready" -eq "$NODE_COUNT" ] && [ "$total" -eq "$NODE_COUNT" ] && break
                     sleep 20
                   done
-                  kubectl get nodes -l "eks.amazonaws.com/nodegroup=$NODE_GROUP_NAME" -o custom-columns='NAME:.metadata.name,TYPE:.metadata.labels.node\.kubernetes\.io/instance-type,CAPACITY:.metadata.labels.eks\.amazonaws\.com/capacityType,NEURON:.status.allocatable.aws\.amazon\.com/neuron,CORES:.status.allocatable.aws\.amazon\.com/neuroncore'
-                  [ "$ready" -eq "$NODE_COUNT" ] && [ "$total" -eq "$NODE_COUNT" ] || fail "node group $NODE_GROUP_NAME has $total node(s) of which $ready are Ready and advertise $NEURON_PER_NODE aws.amazon.com/neuron; wanted $NODE_COUNT"
+                  kubectl get nodes -l "eks.amazonaws.com/nodegroup=$NODE_GROUP_NAME" -o custom-columns='NAME:.metadata.name,TYPE:.metadata.labels.node\.kubernetes\.io/instance-type,CAPACITY:.metadata.labels.eks\.amazonaws\.com/capacityType,NEURON:.status.allocatable.aws\.amazon\.com/neuron,CORES:.status.allocatable.aws\.amazon\.com/neuroncore,EFA:.status.allocatable.vpc\.amazonaws\.com/efa'
+                  [ "$ready" -eq "$NODE_COUNT" ] && [ "$total" -eq "$NODE_COUNT" ] || fail "node group $NODE_GROUP_NAME has $total node(s) of which $ready are Ready and advertise $NEURON_PER_NODE aws.amazon.com/neuron and $EFA_PER_NODE vpc.amazonaws.com/efa; wanted $NODE_COUNT"
                   send SUCCESS "$ready node(s) are Ready and advertise $NEURON_PER_NODE aws.amazon.com/neuron"
             post_build:
               commands:
@@ -449,6 +514,8 @@ Resources:
       NodeGroupName: !Ref NodeGroupName
       NodeCount: !Ref NodeCount
       CapacityType: !Ref CapacityType
+      EfaInterfaces: !Ref EfaInterfaces
+      EfaDevicePluginChartVersion: !Ref EfaDevicePluginChartVersion
 
 Outputs:
   NodeGroupName:
