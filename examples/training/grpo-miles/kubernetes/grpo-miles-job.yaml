@@ -8,7 +8,7 @@ metadata:
   name: grpo-miles
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 5400
+  activeDeadlineSeconds: 43200
   template:
     metadata:
       labels:

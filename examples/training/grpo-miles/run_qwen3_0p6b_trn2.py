@@ -26,7 +26,10 @@ MODEL_REVISION = os.environ.get("MODEL_REVISION", "c1899de289a04d12100db370d8148
 
 # smoke: 2 rollouts of 2 prompts x 2 samples, 64 response tokens, one training batch of 4 per rollout.
 # Fields: num_rollout, rollout_batch_size, n_samples_per_prompt, max_response_len, global_batch_size.
-L._RECIPES["smoke"] = L._Recipe(int(os.environ.get("NUM_ROLLOUT", "2")), 2, 2, 64, 4, enable_eval=False)
+L._RECIPES["smoke"] = L._Recipe(int(os.environ.get("NUM_ROLLOUT", "2")), int(os.environ.get("ROLLOUT_BATCH", "2")),
+                                int(os.environ.get("N_SAMPLES", "2")), int(os.environ.get("MAX_RESPONSE_LEN", "64")),
+                                int(os.environ.get("GLOBAL_BATCH", "4")),
+                                enable_eval=os.environ.get("ENABLE_EVAL", "0") == "1")
 
 MODEL = L.TitanNeuronModel(
     name="Qwen3-0.6B",
