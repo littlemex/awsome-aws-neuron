@@ -31,7 +31,12 @@ def main() -> None:
     applied = [(int(s), int(n), int(k)) for s, n, k in re.findall(
         r"neuron_nixl applied policy step (\d+) on (\d+) TP workers; verified (\d+) replicated parameters", flat)]
     lines = {}
+    val = {}
     for m in re.finditer(r"step:(\d+) - .*", log):
+        for k, x in re.findall(r"(val-core/[^:]+):" + NUMBER, m.group(0)):
+            val.setdefault(k, []).append((int(m.group(1)), float(x)))
+        if "training/global_step" not in m.group(0) and "actor/grad_norm" not in m.group(0):
+            continue
         lines[int(m.group(1))] = lines.get(int(m.group(1)), "") + m.group(0) + "\n"
 
     def per_step(key: str) -> list:
@@ -49,6 +54,7 @@ def main() -> None:
         "steps": sorted(lines),
         "grad_norm": grad_norms,
         "rewards": per_step("critic/score/mean"),
+        "validation": val,
         "update_weights_seconds": [round(s, 2) for s in per_step("timing_s/update_weights")],
         "nixl_send_seconds": [round(s, 2) for s in per_step("timing_s/neuron_nixl/send")],
         "nixl_applied": [{"policy_step": s, "tp_workers": n, "verified_parameters": k} for s, n, k in applied],

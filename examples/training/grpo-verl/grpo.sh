@@ -19,15 +19,18 @@ ifaces=(/sys/class/infiniband/*)
 export FI_EFA_IFACE=$(basename "${ifaces[0]}")
 # vLLM Neuron pins its worker CPUs to the EFA interface of the same trn2.48xlarge table and stops when that PCI
 # address has none; the pinning is a CPU optimization, which its error message says to skip on such instances.
-export NEURON_SKIP_EFA_AFFINITY=1
+[ "${SKIP_EFA_AFFINITY:-1}" = 1 ] && export NEURON_SKIP_EFA_AFFINITY=1
 echo "[GRPO] EFA interface $FI_EFA_IFACE, NeuronCores ${NEURON_RT_VISIBLE_CORES:-all}"
 export DATA_DIR=/work/data MODEL_DIR=/work/model CONFIG_PATH=/opt/grpo CONFIG_NAME=neuron_gsm8k RUN_DIR=/work/run
 # Ray counts one CPU per actor. With the trainer, the rollout replica, the task runner, the reward, agent-loop and
 # load-balancer workers, the trn2.3xlarge's 12 vCPUs run out before the rollout's placement group is granted and
 # the run waits forever; the actors are mostly idle, so Ray is told there are 32.
-bash /opt/plugin/scripts/accelerators/neuron/run_neuron.sh ray_kwargs.ray_init.num_cpus=32
+TRAIN_STEPS=${TRAIN_STEPS:-2}
+# shellcheck disable=SC2086
+bash /opt/plugin/scripts/accelerators/neuron/run_neuron.sh ray_kwargs.ray_init.num_cpus=32 \
+  trainer.total_training_steps="$TRAIN_STEPS" ${VERL_OVERRIDES:-}
 status=$?
-"$VERL_NEURON_PYTHON" /opt/grpo/verl_result.py /work/run/train.log 2 /work/environment.json /work/result.json
+"$VERL_NEURON_PYTHON" /opt/grpo/verl_result.py /work/run/train.log "$TRAIN_STEPS" /work/environment.json /work/result.json
 "$VERL_NEURON_PYTHON" /opt/grpo/result_line.py /work/result.json /opt/grpo
 echo "[GRPO] exit ${status}"
 exit "$status"

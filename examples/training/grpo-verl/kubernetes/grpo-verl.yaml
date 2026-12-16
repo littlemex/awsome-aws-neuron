@@ -10,7 +10,7 @@ metadata:
     app.kubernetes.io/name: grpo-verl
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 7200
+  activeDeadlineSeconds: 43200
   template:
     metadata:
       labels:
