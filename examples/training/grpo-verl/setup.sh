@@ -41,6 +41,13 @@ export PATH="$HOME/.local/bin:$PATH"
 git init -q /opt/plugin
 git -C /opt/plugin fetch -q --depth 1 "$PLUGIN_REPO" "$PLUGIN_COMMIT"
 git -C /opt/plugin checkout -q --detach FETCH_HEAD
+# At PLUGIN_COMMIT the installer and the environment check pin TransferQueue 0.1.11, while verl v0.10.0's
+# verl-core extra requires TransferQueue>=0.1.12, so the installer cannot resolve. Move both pins to 0.1.12.
+sed -i 's/TransferQueue==0\.1\.11/TransferQueue==0.1.12/' /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh
+sed -i 's/"TransferQueue": "0\.1\.11"/"TransferQueue": "0.1.12"/' /opt/plugin/scripts/accelerators/neuron/check_neuron_environment.py
+grep -q 'TransferQueue==0.1.12' /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh \
+  && grep -q '"TransferQueue": "0.1.12"' /opt/plugin/scripts/accelerators/neuron/check_neuron_environment.py \
+  || { echo "[ERROR] the TransferQueue pins of the plugin moved; revisit setup.sh"; exit 1; }
 bash /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh "$ENV_ROOT" > /work/setup-env.log 2>&1 \
   || { tail -50 /work/setup-env.log; exit 1; }
 PY="$ENV_ROOT/venv/bin/python"
