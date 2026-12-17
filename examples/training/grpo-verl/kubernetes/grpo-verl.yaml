@@ -45,6 +45,8 @@ spec:
               mountPath: /work
             - name: dshm
               mountPath: /dev/shm
+            - name: results
+              mountPath: /results
       volumes:
         - name: scripts
           configMap:
@@ -56,3 +58,9 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 32Gi
+        # Outlives the pod, so outputs written under /results (for example
+        # trainer.validation_data_dir=/results/<run>) can be collected after the Job ends.
+        - name: results
+          hostPath:
+            path: /var/lib/rl-results
+            type: DirectoryOrCreate
