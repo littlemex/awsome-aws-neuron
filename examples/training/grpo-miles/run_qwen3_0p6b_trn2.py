@@ -48,6 +48,8 @@ GSM8K_ARGS = "--prompt-data {data_dir}/gsm8k/train.parquet --input-key messages 
 # training and after the last rollout.
 if os.environ.get("MILES_REWARD", "digits") == "digits":
     GSM8K_ARGS += "--custom-rm-path digits_reward.reward "
+if os.environ.get("MILES_LR"):
+    GSM8K_ARGS += f"--lr {os.environ['MILES_LR']} "
 EVAL_N = int(os.environ.get("MILES_EVAL_N", "0"))
 if EVAL_N:
     GSM8K_ARGS += (f"--eval-interval {os.environ.get('NUM_ROLLOUT', '2')} "
