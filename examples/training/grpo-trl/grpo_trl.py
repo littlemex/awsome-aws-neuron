@@ -65,7 +65,7 @@ def digits_reward(completions, **_):
 EVAL_PROMPT_LEN = 320
 
 
-def evaluate(trainer, a) -> dict:
+def evaluate(trainer, a, tag: str) -> dict:
     """Greedy accuracy on the first a.eval_n rows of a.eval_data, one prompt at a time with a fixed-length cache."""
     tok, model = trainer.processing_class, trainer.model
     df = pd.read_parquet(a.eval_data).head(a.eval_n)
@@ -85,6 +85,9 @@ def evaluate(trainer, a) -> dict:
             ok = boxed_reward([text], [label])[0] == 1.0
             right += ok
             answers.append(ok)
+            # The full answer, so before/after answers can be compared item by item from the pod log.
+            print("[EVAL_TEXT] " + json.dumps({"tag": tag, "i": len(answers) - 1, "ok": bool(ok),
+                                               "n_tokens": int(out.shape[1] - ids.shape[1]), "text": text}), flush=True)
             if len(answers) % 10 == 0:
                 print(f"[EVAL] {len(answers)}/{len(df)}, {right} correct so far", flush=True)
     model.train()
@@ -124,9 +127,9 @@ def main() -> None:
     print("[INFO] trainer device:", trainer.accelerator.device, "model device:", next(trainer.model.parameters()).device,
           flush=True)
     before = next(trainer.model.parameters()).detach().float().cpu().clone()
-    acc_before = evaluate(trainer, a) if a.eval_data else None
+    acc_before = evaluate(trainer, a, "before") if a.eval_data else None
     trainer.train()
-    acc_after = evaluate(trainer, a) if a.eval_data else None
+    acc_after = evaluate(trainer, a, "after") if a.eval_data else None
     print("[EVAL]", json.dumps({"before": acc_before, "after": acc_after}), flush=True)
     moved = (next(trainer.model.parameters()).detach().float().cpu() - before).abs().max().item()
     if a.result_file:
