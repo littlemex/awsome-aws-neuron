@@ -42,7 +42,17 @@ MODEL = L.TitanNeuronModel(
 
 # execute_train names dapo-math; flags given later win, so these point the rollout at GSM8K. The reward is the
 # smoke-test reward of digits_reward.py, beside this file, because the GSM8K reward is 0 at 64 tokens.
-GSM8K_ARGS = "--prompt-data {data_dir}/gsm8k/train.parquet --input-key messages --custom-rm-path digits_reward.reward "
+GSM8K_ARGS = "--prompt-data {data_dir}/gsm8k/train.parquet --input-key messages "
+# Experiment: MILES_REWARD=gsm8k keeps the launcher's --rm-type math (the last \boxed{} against the label);
+# the default stays the digits reward. MILES_EVAL_N>0 adds a greedy eval on the first N GSM8K test rows before
+# training and after the last rollout.
+if os.environ.get("MILES_REWARD", "digits") == "digits":
+    GSM8K_ARGS += "--custom-rm-path digits_reward.reward "
+EVAL_N = int(os.environ.get("MILES_EVAL_N", "0"))
+if EVAL_N:
+    GSM8K_ARGS += (f"--eval-interval {os.environ.get('NUM_ROLLOUT', '2')} "
+                   "--eval-prompt-data gsm8k {data_dir}/gsm8k/test_head.parquet --n-samples-per-eval-prompt 1 "
+                   f"--eval-max-response-len {os.environ.get('MAX_RESPONSE_LEN', '64')} --eval-temperature 0 --eval-top-p 1 ")
 
 app = typer.Typer()
 
@@ -53,6 +63,8 @@ def _prepare(args: L.ScriptArgs) -> None:
     U.exec_command_cpu(f"hf download Qwen/{MODEL.name} --revision {MODEL_REVISION} --local-dir {args.model_dir}/{MODEL.name}")
     # built from openai/gsm8k (MIT) by prepare_gsm8k.py, beside this file
     U.exec_command_cpu(f"python3 {Path(__file__).parent / 'prepare_gsm8k.py'} --out-dir {args.data_dir}/gsm8k")
+    if EVAL_N:
+        U.exec_command_cpu(f"python3 -c \"import pandas as pd; pd.read_parquet('{args.data_dir}/gsm8k/test.parquet').head({EVAL_N}).to_parquet('{args.data_dir}/gsm8k/test_head.parquet', index=False)\"")
 
 
 @app.command()
