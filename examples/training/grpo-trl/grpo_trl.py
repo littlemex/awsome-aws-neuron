@@ -120,7 +120,10 @@ def main() -> None:
     cfg = GRPOConfig(output_dir=a.out, max_steps=a.steps, per_device_train_batch_size=a.group, num_generations=a.group,
                      max_completion_length=a.max_completion, learning_rate=a.lr, logging_steps=1, report_to=[],
                      bf16=True, use_vllm=False, save_strategy="no", dataloader_num_workers=0,
-                     model_init_kwargs={"device_map": None})
+                     model_init_kwargs={"device_map": None},
+                     # Same prompt as evaluate(): without this TRL applies Qwen3's default template (thinking on),
+                     # so training and the greedy evaluation would see different prompts.
+                     chat_template_kwargs={"enable_thinking": False})
     record = RecordSteps()
     callbacks = [record] + ([PushMetrics(a.push_url, a.run)] if a.push_url else [])
     trainer = GRPOTrainer(model=a.model, reward_funcs=digits_reward if a.reward == "digits" else boxed_reward, args=cfg, train_dataset=ds, callbacks=callbacks)
