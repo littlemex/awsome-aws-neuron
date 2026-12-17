@@ -70,8 +70,8 @@ def evaluate(trainer, a) -> dict:
     right, answers = 0, []
     with torch.no_grad():
         for msgs, label in zip(df["messages"], df["label"]):
-            ids = tok.apply_chat_template(list(msgs), add_generation_prompt=True, enable_thinking=False,
-                                          return_tensors="pt").to(model.device)
+            prompt = tok.apply_chat_template(list(msgs), add_generation_prompt=True, enable_thinking=False, tokenize=False)
+            ids = tok(prompt, return_tensors="pt").input_ids.to(model.device)
             out = model.generate(ids, max_new_tokens=a.max_completion, do_sample=False, cache_implementation="static")
             text = tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
             ok = boxed_reward([text], [label])[0] == 1.0
