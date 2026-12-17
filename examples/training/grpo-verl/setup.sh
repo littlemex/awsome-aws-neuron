@@ -65,7 +65,7 @@ PY="$ENV_ROOT/venv/bin/python"
 # The guide's settings for data preparation: the controller role, no vLLM plugin, no automatic device backend.
 export VERL_PLATFORM=aws VERL_NEURON_PROCESS_ROLE=controller VLLM_PLUGINS="" TORCH_DEVICE_BACKEND_AUTOLOAD=0
 export LD_LIBRARY_PATH="$ENV_ROOT/venv/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-"$PY" -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-0.6B', revision='${MODEL_REVISION}', local_dir='/work/model')"
+"$PY" -c "from huggingface_hub import snapshot_download; snapshot_download('${VERL_MODEL:-Qwen/Qwen3-0.6B}', revision='${MODEL_REVISION}', local_dir='/work/model')"
 "$PY" -c "
 import datasets, functools, runpy, sys
 datasets.load_dataset = functools.partial(datasets.load_dataset, revision='${DATASET_REVISION}')

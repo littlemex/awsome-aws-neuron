@@ -33,7 +33,7 @@ def main() -> None:
     lines = {}
     val = {}
     for m in re.finditer(r"step:(\d+) - .*", log):
-        for k, x in re.findall(r"(val-core/[^:]+):" + NUMBER, m.group(0)):
+        for k, x in re.findall(r"(val-core/[^:]+):(?:np\.float64\()?" + NUMBER, m.group(0)):
             val.setdefault(k, []).append((int(m.group(1)), float(x)))
         if "training/global_step" not in m.group(0) and "actor/grad_norm" not in m.group(0):
             continue
