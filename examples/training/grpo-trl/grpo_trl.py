@@ -62,6 +62,9 @@ def digits_reward(completions, **_):
     return [sum(ch.isdigit() for ch in t) / max(len(t), 1) for t in texts]
 
 
+EVAL_PROMPT_LEN = 320
+
+
 def evaluate(trainer, a) -> dict:
     """Greedy accuracy on the first a.eval_n rows of a.eval_data, one prompt at a time with a fixed-length cache."""
     tok, model = trainer.processing_class, trainer.model
@@ -71,12 +74,19 @@ def evaluate(trainer, a) -> dict:
     with torch.no_grad():
         for msgs, label in zip(df["messages"], df["label"]):
             prompt = tok.apply_chat_template(list(msgs), add_generation_prompt=True, enable_thinking=False, tokenize=False)
-            ids = tok(prompt, return_tensors="pt").input_ids.to(model.device)
-            out = model.generate(ids, max_new_tokens=a.max_completion, do_sample=False, cache_implementation="static")
+            # One padded prompt length, so the device compiles one prefill and one decode graph instead of one per
+            # prompt length.
+            enc = tok(prompt, return_tensors="pt", padding="max_length", max_length=EVAL_PROMPT_LEN,
+                      padding_side="left", truncation=True)
+            ids, mask = enc.input_ids.to(model.device), enc.attention_mask.to(model.device)
+            out = model.generate(ids, attention_mask=mask, max_new_tokens=a.max_completion, do_sample=False,
+                                 cache_implementation="static", pad_token_id=tok.pad_token_id)
             text = tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
             ok = boxed_reward([text], [label])[0] == 1.0
             right += ok
             answers.append(ok)
+            if len(answers) % 10 == 0:
+                print(f"[EVAL] {len(answers)}/{len(df)}, {right} correct so far", flush=True)
     model.train()
     return {"n": len(df), "correct": int(right), "accuracy": right / max(len(df), 1), "per_item": answers}
 
