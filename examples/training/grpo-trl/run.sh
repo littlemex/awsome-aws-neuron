@@ -5,4 +5,4 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 exec python3 ../../common/run_example.py --job-file kubernetes/grpo-trl-job.yaml --configmap grpo-trl-scripts \
-  --file grpo_trl.py --file prepare_gsm8k.py --file requirements.txt --pass-env RL_PUSHGATEWAY_URL --pass-env TRL_ARGS --timeout "${RUN_TIMEOUT:-3600}"
+  --file grpo_trl.py --file prepare_gsm8k.py --file requirements.txt --pass-env RL_PUSHGATEWAY_URL --pass-env TRL_ARGS --pass-env TRL_MODEL --pass-env MODEL_REVISION --timeout "${RUN_TIMEOUT:-3600}"
