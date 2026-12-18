@@ -12,11 +12,15 @@ export VERL_PLATFORM=aws TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS=""
 "$VERL_NEURON_PYTHON" /opt/plugin/scripts/accelerators/neuron/check_neuron_environment.py > /work/environment.json || exit 1
 export VERL_NEURON_PROCESS_ROLE=controller
 export VERL_LOGGING_LEVEL=INFO
-# The plugin finds the EFA interface of a NeuronCore from a table of trn2.48xlarge PCI addresses. A pod sees only
-# the interface the EFA device plugin gave it, so name that one.
-ifaces=(/sys/class/infiniband/*)
-[ "${#ifaces[@]}" -eq 1 ] && [ -e "${ifaces[0]}" ] || { echo "[ERROR] expected one EFA interface, found: ${ifaces[*]}"; exit 1; }
-export FI_EFA_IFACE=$(basename "${ifaces[0]}")
+# The plugin finds the EFA interface of a NeuronCore from a table of trn2.48xlarge PCI addresses. Name the one
+# interface the EFA device plugin gave the pod instead. /sys/class/infiniband lists every interface of the node
+# (sysfs is not per pod); the ones the pod may open are its /dev/infiniband/uverbs* devices.
+ifaces=()
+for dev in /dev/infiniband/uverbs*; do
+  [ -e "$dev" ] && ifaces+=("$(cat "/sys/class/infiniband_verbs/$(basename "$dev")/ibdev")")
+done
+[ "${#ifaces[@]}" -eq 1 ] && [ -n "${ifaces[0]}" ] || { echo "[ERROR] expected one EFA interface, found: ${ifaces[*]:-none}"; exit 1; }
+export FI_EFA_IFACE=${ifaces[0]}
 # vLLM Neuron pins its worker CPUs to the EFA interface of the same trn2.48xlarge table and stops when that PCI
 # address has none; the pinning is a CPU optimization, which its error message says to skip on such instances.
 export NEURON_SKIP_EFA_AFFINITY=1
