@@ -48,6 +48,10 @@ sed -i 's/"TransferQueue": "0\.1\.11"/"TransferQueue": "0.1.12"/' /opt/plugin/sc
 grep -q 'TransferQueue==0.1.12' /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh \
   && grep -q '"TransferQueue": "0.1.12"' /opt/plugin/scripts/accelerators/neuron/check_neuron_environment.py \
   || { echo "[ERROR] the TransferQueue pins of the plugin moved; revisit setup.sh"; exit 1; }
+# vllm-neuron 0.32.0.1.3.0 rejects sampled (temperature > 0) requests when the V1 runner uses its CPU sampler, before
+# the plugin's own CPU sampler, which replaces that sampler on every worker, sees them. GRPO samples at temperature 1.0,
+# so every rollout request is rejected with HTTP 400. The patch turns that guard off in the plugin's rollout server.
+git -C /opt/plugin apply /opt/grpo/verl-hardware-plugin-sampler.patch
 # The installer ends with an import check of the training engine. It needs the settings the guide sets only
 # after installation: venv/lib on LD_LIBRARY_PATH (TorchXLA links against the libpython3.12.so the installer
 # puts there), and no vLLM plugin and no automatic torch device backend, which would load vLLM Neuron's runtime
