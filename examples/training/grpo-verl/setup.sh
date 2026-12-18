@@ -1,40 +1,75 @@
 #!/usr/bin/env bash
-# Installs verl with this example's Neuron patch and downloads the model.
-# Usage: setup.sh <rollout|trainer>. The container's own torch, vLLM and Ray versions are kept as constraints.
+# Builds the environment of verl's Neuron backend inside the pod, following the plugin's Neuron guide
+# (docs/accelerators/neuron/README.md of verl-hardware-plugin at PLUGIN_COMMIT): the plugin's own installer
+# creates one Python 3.12 environment with verl v0.10.0, TorchTitan Neuron and vLLM Neuron at the revisions of
+# its compat/neuron.json. verl itself is not changed. Then the GSM8K data and the model are prepared.
 set -euo pipefail
-VERL_REPO=https://github.com/verl-project/verl.git
-VERL_COMMIT=bb7ae42ac4a935d43973ac60b1470db97e08dc49
+PLUGIN_REPO=https://github.com/verl-project/verl-hardware-plugin.git
+PLUGIN_COMMIT=85af1ca447bef16f869ab0be5b0c569b153abe4e
+UV_VERSION=0.11.14
+EFA_INSTALLER_VERSION=1.51.0
+DATASET_REVISION=740312add88f781978c0658806c59bc2815b9866
+export ENV_ROOT=/work/neuron-env
 
-pip freeze | grep -iE '^(torch|torch-neuronx|torch-xla|numpy|vllm|vllm-neuron|ray)==' > /tmp/constraints.txt
-git clone --quiet "$VERL_REPO" /opt/verl
-git -C /opt/verl checkout --quiet "$VERL_COMMIT"
-git -C /opt/verl apply /opt/grpo/verl-neuron.patch
-cd /opt/verl
-pip install --quiet -c /tmp/constraints.txt -c "/opt/grpo/constraints-$1.txt" \
-  accelerate codetiming datasets dill hydra-core pandas peft "pyarrow>=19.0.0" pylatexenc "ray[default]==2.60.1" \
-  "tensordict>=0.8.0,<=0.14.3,!=0.9.0" torchdata uvicorn fastapi latex2sympy2_extended math_verify packaging \
-  orjson cachetools pyzmq msgspec cbor2 openai uvloop py-cpuinfo partial_json_parser numba TransferQueue==0.1.12 \
-  openai_harmony xgrammar pybase64 watchfiles pybind11
-# verl declares a Python range that excludes the containers' Python 3.14.
-pip install --quiet --no-deps --ignore-requires-python -e .
-if [ "$1" = trainer ]; then
-  # The trainer imports vLLM's config types; the Neuron PyTorch image has no vLLM.
-  pip install --quiet --no-deps vllm==0.33.0 transformers==5.18.0
-  python3 -c 'import verl.workers.rollout.vllm.vllm_async_server, verl.workers.engine_workers'
-  # Without a Neuron device verl's Neuron platform turns into no-ops and the actor would run on the host.
-  python3 -c 'from verl.plugin.platform.platform_neuron import PlatformNeuron as P; assert P().is_available() and P().device_count() > 0, "no Neuron device"'
-  echo neuron > /work/trainer.device
-else
-  python3 -c 'import verl.workers.rollout.vllm.utils.neuron_worker_extension'
+# The Neuron runtime pins host memory and EFA registers it; both need an unlimited memlock limit.
+[ "$(ulimit -l)" = unlimited ] || { echo "[ERROR] memlock limit is $(ulimit -l), not unlimited"; exit 1; }
+ls /dev/infiniband/uverbs* >/dev/null 2>&1 || { echo "[ERROR] no EFA device in the pod; request vpc.amazonaws.com/efa"; exit 1; }
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends ca-certificates curl git gnupg libnuma-dev >/dev/null
+
+# EFA user space (libfabric). The node carries the EFA kernel driver; --skip-kmod installs only the libraries.
+if [ ! -e /opt/amazon/efa/lib/libfabric.so.1 ]; then
+  curl -fsSL "https://efa-installer.amazonaws.com/aws-efa-installer-${EFA_INSTALLER_VERSION}.tar.gz" | tar -xz -C /tmp
+  (cd /tmp/aws-efa-installer && ./efa_installer.sh --yes --skip-kmod --skip-limit-conf --no-verify --skip-mpi --skip-plugin >/dev/null)
 fi
-# Ray may place the data loader on either pod, so both pods prepare the dataset.
-# verl's script loads openai/gsm8k without a revision; pin it by passing one to every load.
-python3 -c "
+
+# NIXL's CUDA 12 build loads libcuda.so.1 although nothing runs on CUDA; the plugin's guide links the driver stub.
+if [ ! -e /opt/aws/neuron/cuda-stubs/libcuda.so.1 ]; then
+  curl -fsSL https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb -o /tmp/cuda-keyring.deb
+  dpkg -i /tmp/cuda-keyring.deb >/dev/null
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends cuda-cudart-dev-12-6 >/dev/null
+  install -d /opt/aws/neuron/cuda-stubs
+  ln -sfn /usr/local/cuda-12.6/targets/x86_64-linux/lib/stubs/libcuda.so /opt/aws/neuron/cuda-stubs/libcuda.so.1
+fi
+
+curl -fsSL "https://astral.sh/uv/${UV_VERSION}/install.sh" | env UV_NO_MODIFY_PATH=1 sh >/dev/null
+export PATH="$HOME/.local/bin:$PATH"
+
+git init -q /opt/plugin
+git -C /opt/plugin fetch -q --depth 1 "$PLUGIN_REPO" "$PLUGIN_COMMIT"
+git -C /opt/plugin checkout -q --detach FETCH_HEAD
+# At PLUGIN_COMMIT the installer and the environment check pin TransferQueue 0.1.11, while verl v0.10.0's
+# verl-core extra requires TransferQueue>=0.1.12, so the installer cannot resolve. Move both pins to 0.1.12.
+sed -i 's/TransferQueue==0\.1\.11/TransferQueue==0.1.12/' /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh
+sed -i 's/"TransferQueue": "0\.1\.11"/"TransferQueue": "0.1.12"/' /opt/plugin/scripts/accelerators/neuron/check_neuron_environment.py
+grep -q 'TransferQueue==0.1.12' /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh \
+  && grep -q '"TransferQueue": "0.1.12"' /opt/plugin/scripts/accelerators/neuron/check_neuron_environment.py \
+  || { echo "[ERROR] the TransferQueue pins of the plugin moved; revisit setup.sh"; exit 1; }
+# vllm-neuron 0.32.0.1.3.0 rejects sampled (temperature > 0) requests when the V1 runner uses its CPU sampler, before
+# the plugin's own CPU sampler, which replaces that sampler on every worker, sees them. GRPO samples at temperature 1.0,
+# so every rollout request is rejected with HTTP 400. The patch turns that guard off in the plugin's rollout server.
+git -C /opt/plugin apply /opt/grpo/verl-hardware-plugin-sampler.patch
+# The installer ends with an import check of the training engine. It needs the settings the guide sets only
+# after installation: venv/lib on LD_LIBRARY_PATH (TorchXLA links against the libpython3.12.so the installer
+# puts there), and no vLLM plugin and no automatic torch device backend, which would load vLLM Neuron's runtime
+# beside the training runtime in that one process.
+LD_LIBRARY_PATH="$ENV_ROOT/venv/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" VLLM_PLUGINS="" TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
+  bash /opt/plugin/scripts/accelerators/neuron/setup_neuron_public.sh "$ENV_ROOT" > /work/setup-env.log 2>&1 \
+  || { tail -50 /work/setup-env.log; exit 1; }
+PY="$ENV_ROOT/venv/bin/python"
+
+# The model and verl's own GSM8K preprocessing, both pinned. verl's script loads openai/gsm8k without a
+# revision; the revision is passed to every load.
+# The guide's settings for data preparation: the controller role, no vLLM plugin, no automatic device backend.
+export VERL_PLATFORM=aws VERL_NEURON_PROCESS_ROLE=controller VLLM_PLUGINS="" TORCH_DEVICE_BACKEND_AUTOLOAD=0
+export LD_LIBRARY_PATH="$ENV_ROOT/venv/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+"$PY" -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-0.6B', revision='${MODEL_REVISION}', local_dir='/work/model')"
+"$PY" -c "
 import datasets, functools, runpy, sys
-datasets.load_dataset = functools.partial(datasets.load_dataset, revision='740312add88f781978c0658806c59bc2815b9866')
-sys.argv = ['gsm8k.py', '--local_save_dir', '/work/data/gsm8k']
-runpy.run_path('examples/data_preprocess/gsm8k.py', run_name='__main__')"
-python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-0.6B', revision='${MODEL_REVISION}', local_dir='/work/model')"
-echo "[SETUP] verl ready for the $1"
-# The installed packages; constraints-<side>.txt is made from these lines of a verified run.
-pip freeze | sed "s/^/[FREEZE $1] /"
+datasets.load_dataset = functools.partial(datasets.load_dataset, revision='${DATASET_REVISION}')
+sys.argv = ['gsm8k.py', '--local_save_dir', '/work/data']
+runpy.run_path('${ENV_ROOT}/sources/verl/examples/data_preprocess/gsm8k.py', run_name='__main__')"
+echo "[SETUP] verl's Neuron backend is installed"
