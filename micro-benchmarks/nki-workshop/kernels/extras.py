@@ -175,10 +175,12 @@ def live_blocks(w, idx, mode="contiguous"):
 
 
 def gather_rows_batched(table, idx):
-    """out[128, M * S] where out[p, m * S:(m + 1) * S] = table[idx[p, m], :], all in one indirect DMA.
+    """Gather 128 * M rows of table[R, S] into out[128, M * S] with one indirect DMA.
 
-    gather_rows moves one row per partition per instruction; with M row numbers per partition one instruction
-    moves M rows per partition, so the fixed cost of the instruction is shared by M rows.
+    gather_rows moves one row per partition per instruction; here one instruction moves M rows per partition, so
+    the fixed cost of the instruction is shared by M rows. The access pattern [[S, 128 * M], [1, S]] numbers the
+    rows j = 0 .. 128 * M - 1: row j takes its row number from idx[j % 128, j // 128] (the partitions of idx
+    vary fastest) and lands at out[j // M, (j % M) * S:(j % M + 1) * S] (the destination is filled row by row).
     """
     R, S = table.shape
     M = idx.shape[1]

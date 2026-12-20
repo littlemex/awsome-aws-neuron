@@ -24,6 +24,7 @@ The cases are listed by `python3 workshop.py cases` (inside the image, since it 
 | sparse-rows | `gather_rows_4096x1024` | `models.gather_rows` | Indirect DMA of selected rows |
 | rmsnorm, attention | `rmsnorm_t{1,128}`, `attention_s{512,2048}` | `models.rmsnorm`, `models.attention` | RMSNorm and FlashAttention-style attention with online softmax |
 | cores | `*_grid1`, `*_grid2`, `*_griddefault`, `*_long_*`, `stream_1g_*` | `basics.stream_split`, `shapes.matmul_tiled`, `shapes.matmul_rate` | One against two physical cores, and the inputs of the multi-core probe |
+| follow-ups | `stream_p128_c{256,64}_*`, `stream_b{1024,4096,16384}_q2`, `act_seq_*`, `two_step_{fused,hbm}`, `stream_dtype_{fp32,bf16,fp8}`, `matmul_resident_*`, `matvec_{token,weight}_stationary`, `matmul_rate_bf16_r*`, `live_blocks_*`, `gather_rows_batched_m*`, `count_nonzero_f*` | `kernels/extras.py`, `shapes.matmul_rate` | One question each: stride and run length, DMA size per instruction, switching activation functions, an element-wise round trip through HBM, the same elements in smaller types, keeping a matrix resident in SBUF, which operand of a matrix-vector product is stationary, the length of an unrolled instruction stream, reading only live row blocks, several rows per indirect DMA, and `nonzero_with_count` |
 
 Every case runs on one physical core (a grid of 1) unless its name says otherwise. With `NEURON_LOGICAL_NC_CONFIG=2`, a kernel launched without a grid gets two programs, one per physical core of the logical core (`griddefault`); a kernel that does not split its work by `nl.program_id` then does the same work on both.
 
@@ -66,78 +67,96 @@ Device time (mean of 20 executions, device clock, one physical core unless the c
 
 | Case | µs | | Case | µs |
 |---|---:|---|---|---:|
-| `copy_f512` | 15.9 | | `matmul_tiled_2048x2048x2048` | 616.0 |
-| `add_f512` | 17.5 | | `matmul_tiled_2048x2048x2048_grid1` | 615.7 |
-| `stream_b512_q1` | 497.0 | | `matmul_tiled_2048x2048x2048_grid2` | 335.7 |
-| `stream_b512_q2` | 262.0 | | `matmul_tiled_2048x2048x2048_griddefault` | 335.8 |
-| `stream_b2048_q1` | 139.2 | | `stream_256m_grid1` | 659.5 |
-| `stream_b2048_q2` | 109.3 | | `stream_256m_grid2` | 403.3 |
-| `stream_b8192_q1` | 99.2 | | `stream_256m_griddefault` | 403.1 |
-| `stream_b8192_q2` | 99.5 | | `transpose_128x4096` | 42.2 |
-| `stream_p4_c2048` | 639.8 | | `gate_1x8192` | 44.1 |
-| `stream_p16_c2048` | 169.8 | | `gate_128x64` | 17.3 |
-| `stream_p32_c2048` | 98.4 | | `gate_128x8192` | 81.3 |
-| `stream_p64_c2048` | 101.7 | | `stream_exp_depth1` | 510.0 |
-| `stream_p128_c2048` | 59.2 | | `stream_exp_depth2` | 267.1 |
-| `stream_p128_c512_contiguous` | 65.1 | | `stream_exp_depth4` | 182.2 |
-| `stream_p128_c512_strided` | 65.5 | | `matmul_bf16_k1024` | 27.9 |
-| `matmul_k128_m128_n512` | 17.1 | | `matmul_fp8_k1024` | 27.7 |
-| `matmul_k1024_m128_n512` | 27.9 | | `matmul_rate_bf16` | 239.9 |
-| `matmul_k1024_m1_n512` | 27.9 | | `matmul_rate_fp8` | 239.6 |
-| `act_relu` | 21.6 | | `matmul_rate_fp8_double` | 240.0 |
-| `act_silu` | 21.6 | | `matmul_rate_bf16_griddefault` | 241.7 |
-| `act_exp` | 21.7 | | `matmul_rate_bf16_long_grid1` | 10502.3 |
-| `act_square` | 21.6 | | `stream_1g_grid1` | 2581.7 |
-| `mm_relu_fused` | 114.6 | | `matmul_rate_bf16_long_griddefault` | 10504.1 |
-| `mm_relu_hbm` | 121.6 | | `stream_1g_griddefault` | 1555.7 |
-| `rmsnorm_qkv_fused_t1` | 41.3 | | `expert_relu2_t1` | 239.4 |
-| `rmsnorm_qkv_hbm_t1` | 44.4 | | `expert_swiglu_t1` | 338.9 |
-| `rmsnorm_qkv_fused_t128` | 42.0 | | `expert_relu2_t128` | 244.2 |
-| `rmsnorm_qkv_hbm_t128` | 57.1 | | `expert_swiglu_t128` | 344.1 |
-| `two_engines_mm` | 74.3 | | `gather_rows_4096x1024` | 19.1 |
-| `two_engines_act` | 101.8 | | `rmsnorm_t1` | 37.4 |
-| `two_engines_both` | 101.7 | | `rmsnorm_t128` | 55.3 |
-| `matmul_tiled_128x512x1024` | 27.9 | | `attention_s512` | 31.3 |
-| `matmul_tiled_1024x1024x1024` | 96.4 | | `attention_s2048` | 235.7 |
+| `copy_f512` | 16.0 | | `matmul_rate_fp8` | 239.5 |
+| `add_f512` | 17.5 | | `matmul_rate_fp8_double` | 240.0 |
+| `stream_b512_q1` | 497.0 | | `matmul_rate_bf16_griddefault` | 241.7 |
+| `stream_b512_q2` | 261.8 | | `matmul_rate_bf16_long_grid1` | 10502.2 |
+| `stream_b2048_q1` | 139.2 | | `stream_1g_grid1` | 2581.4 |
+| `stream_b2048_q2` | 108.8 | | `matmul_rate_bf16_long_griddefault` | 10504.0 |
+| `stream_b8192_q1` | 99.3 | | `stream_1g_griddefault` | 1555.9 |
+| `stream_b8192_q2` | 99.3 | | `expert_relu2_t1` | 239.4 |
+| `stream_p4_c2048` | 639.3 | | `expert_swiglu_t1` | 338.9 |
+| `stream_p16_c2048` | 169.7 | | `expert_relu2_t128` | 244.1 |
+| `stream_p32_c2048` | 98.3 | | `expert_swiglu_t128` | 344.2 |
+| `stream_p64_c2048` | 101.6 | | `gather_rows_4096x1024` | 19.1 |
+| `stream_p128_c2048` | 59.2 | | `rmsnorm_t1` | 37.5 |
+| `stream_p128_c512_contiguous` | 64.7 | | `rmsnorm_t128` | 55.3 |
+| `stream_p128_c512_strided` | 65.6 | | `attention_s512` | 31.3 |
+| `matmul_k128_m128_n512` | 17.1 | | `attention_s2048` | 235.5 |
+| `matmul_k1024_m128_n512` | 28.0 | | `stream_p128_c256_contiguous` | 87.4 |
+| `matmul_k1024_m1_n512` | 28.0 | | `stream_p128_c256_strided` | 87.8 |
+| `act_relu` | 21.6 | | `stream_p128_c64_contiguous` | 261.8 |
+| `act_silu` | 21.7 | | `stream_p128_c64_strided` | 261.9 |
+| `act_exp` | 21.7 | | `stream_b1024_q2` | 155.6 |
+| `act_square` | 21.6 | | `stream_b4096_q2` | 103.1 |
+| `mm_relu_fused` | 114.6 | | `stream_b16384_q2` | 98.3 |
+| `mm_relu_hbm` | 121.6 | | `act_seq_relu` | 100.3 |
+| `rmsnorm_qkv_fused_t1` | 41.3 | | `act_seq_exp` | 100.4 |
+| `rmsnorm_qkv_hbm_t1` | 44.4 | | `act_seq_relu_exp` | 100.3 |
+| `rmsnorm_qkv_fused_t128` | 42.0 | | `two_step_fused` | 233.8 |
+| `rmsnorm_qkv_hbm_t128` | 57.2 | | `two_step_hbm` | 410.6 |
+| `two_engines_mm` | 74.3 | | `stream_dtype_fp32` | 103.4 |
+| `two_engines_act` | 101.8 | | `stream_dtype_bf16` | 64.7 |
+| `two_engines_both` | 101.8 | | `stream_dtype_fp8` | 53.1 |
+| `matmul_tiled_128x512x1024` | 27.9 | | `matmul_resident_2048x2048x2048` | 248.9 |
+| `matmul_tiled_1024x1024x1024` | 96.3 | | `matvec_token_stationary` | 247.5 |
+| `matmul_tiled_2048x2048x2048` | 615.9 | | `matvec_weight_stationary` | 146.1 |
+| `matmul_tiled_2048x2048x2048_grid1` | 615.7 | | `live_blocks_2_contiguous` | 24.5 |
+| `matmul_tiled_2048x2048x2048_grid2` | 335.7 | | `live_blocks_2_indirect` | 28.9 |
+| `matmul_tiled_2048x2048x2048_griddefault` | 335.7 | | `live_blocks_4_contiguous` | 29.6 |
+| `stream_256m_grid1` | 659.6 | | `live_blocks_4_indirect` | 34.0 |
+| `stream_256m_grid2` | 403.2 | | `live_blocks_8_contiguous` | 39.6 |
+| `stream_256m_griddefault` | 403.2 | | `live_blocks_8_indirect` | 43.7 |
+| `transpose_128x4096` | 42.2 | | `gather_rows_batched_m1` | 19.0 |
+| `gate_1x8192` | 44.2 | | `gather_rows_batched_m4` | 23.9 |
+| `gate_128x64` | 17.3 | | `gather_rows_batched_m16` | 41.2 |
+| `gate_128x8192` | 81.2 | | `matmul_rate_bf16_r4096` | 903.0 |
+| `stream_exp_depth1` | 510.0 | | `matmul_rate_bf16_r8192` | 1786.9 |
+| `stream_exp_depth2` | 267.0 | | `matmul_rate_bf16_r12288` | 7881.0 |
+| `stream_exp_depth4` | 182.1 | | `matmul_rate_bf16_r16384` | 10502.3 |
+| `matmul_bf16_k1024` | 28.0 | | `count_nonzero_f512` | 45.3 |
+| `matmul_fp8_k1024` | 27.7 | | `count_nonzero_f2048` | 115.2 |
+| `matmul_rate_bf16` | 239.9 | | `count_nonzero_f8192` | 399.1 |
 
 Multi-core probe: time per execution of the slowest core, host clock, 100 executions per core.
 
 | Case | 1 core | 2 | 4 | 16 (one per chip) | 64 |
 |---|---:|---:|---:|---:|---:|
-| `stream_1g_grid1` | 2.636 ms | 2.642 ms | 2.642 ms | 2.647 ms | 2.687 ms |
-| `stream_1g_griddefault` | 1.618 ms | 1.627 ms | 1.627 ms | 1.632 ms | 1.710 ms |
-| `matmul_rate_bf16_long_grid1` | 10.558 ms | 10.565 ms | 10.566 ms | 10.581 ms | 10.606 ms |
-| `matmul_rate_bf16_long_griddefault` | 10.570 ms | 10.576 ms | 10.578 ms | 10.599 ms | 10.648 ms |
+| `stream_1g_grid1` | 2.636 ms | 2.643 ms | 2.642 ms | 2.649 ms | 2.680 ms |
+| `stream_1g_griddefault` | 1.620 ms | 1.626 ms | 1.627 ms | 1.632 ms | 1.698 ms |
+| `matmul_rate_bf16_long_grid1` | 10.558 ms | 10.567 ms | 10.568 ms | 10.581 ms | 10.612 ms |
+| `matmul_rate_bf16_long_griddefault` | 10.570 ms | 10.578 ms | 10.578 ms | 10.588 ms | 10.625 ms |
 
 Collectives: bus bandwidth in GB/s reported by `nccom-test` (BF16, 20 iterations after 5 warm-up).
 
 | Collective | Ranks | 8 MiB | 128 MiB | 512 MiB | smallest size, µs |
 |---|---:|---:|---:|---:|---:|
-| `all_gather` | 4 | 176 | 189 | 107 | 5.8 |
+| `all_gather` | 4 | 177 | 187 | 108 | 5.8 |
 | `all_gather` | 8 | 110 | 130 | 121 | 7.2 |
-| `all_gather` | 16 | 115 | 170 | 175 | 10.9 |
-| `all_gather` | 32 | 67 | 176 | 188 | 14.1 |
-| `all_gather` | 64 | 122 | 275 | 363 | 20.6 |
-| `all_reduce` | 4 | 179 | 188 | 119 | 7.5 |
-| `all_reduce` | 8 | 104 | 111 | 107 | 7.6 |
+| `all_gather` | 16 | 115 | 170 | 175 | 10.6 |
+| `all_gather` | 32 | 67 | 176 | 188 | 13.8 |
+| `all_gather` | 64 | 121 | 275 | 364 | 20.6 |
+| `all_reduce` | 4 | 178 | 187 | 119 | 7.5 |
+| `all_reduce` | 8 | 104 | 111 | 107 | 7.5 |
 | `all_reduce` | 16 | 115 | 198 | 200 | 8.2 |
-| `all_reduce` | 32 | 79 | 192 | 202 | 9.2 |
-| `all_reduce` | 64 | 106 | 281 | 319 | 9.8 |
-| `all_to_all` | 4 | 86 | 86 | 88 | 5.8 |
+| `all_reduce` | 32 | 79 | 192 | 201 | 9.2 |
+| `all_reduce` | 64 | 106 | 281 | 320 | 9.8 |
+| `all_to_all` | 4 | 87 | 86 | 88 | 5.8 |
 | `all_to_all` | 8 | 37 | 42 | 40 | 7.2 |
-| `all_to_all` | 16 | 26 | 24 | 24 | 13.3 |
+| `all_to_all` | 16 | 26 | 24 | 24 | 13.2 |
 | `all_to_all` | 32 | 25 | 23 | 23 | 18.8 |
 | `all_to_all` | 64 | 22 | 21 | 21 | 30.9 |
-| `reduce_scatter` | 4 | 140 | 124 | 85 | 8.2 |
+| `reduce_scatter` | 4 | 140 | 123 | 85 | 8.2 |
 | `reduce_scatter` | 8 | 85 | 94 | 95 | 11.4 |
 | `reduce_scatter` | 16 | 93 | 184 | 189 | 11.4 |
 | `reduce_scatter` | 32 | 68 | 184 | 195 | 12.0 |
-| `reduce_scatter` | 64 | 92 | 252 | 271 | 14.6 |
+| `reduce_scatter` | 64 | 92 | 251 | 269 | 14.6 |
 
 ## Known issues
 
 - The time of a case includes the fixed cost of one kernel launch on the device, about 16 µs (`copy_f512`). Compare cases with each other, or subtract it.
 - `workshop.py cores` times each core with the host clock. With executions shorter than about a millisecond, 64 host threads that launch one after the other set the time instead of the device; the probe therefore uses the `*_long_*` and `stream_1g_*` cases, which take several milliseconds each.
+- A kernel unrolled into a very long instruction stream gets slower per instruction: `matmul_rate_bf16_r8192` runs at 0.218 µs per matmul and `r12288` at 0.641 µs. The cause has not been confirmed.
 - `nccom-test` reports a failure for message sizes that the rank count does not divide; `summarize.py` drops those sizes.
 - The numbers are for this compiler and runtime. A newer `neuronx-cc` can schedule the same kernel differently.
 
@@ -145,4 +164,4 @@ Collectives: bus bandwidth in GB/s reported by `nccom-test` (BF16, 20 iterations
 
 | Date | Neuron SDK | Instance | Orchestrator | Container | Host packages | Result | Verified in |
 |---|---|---|---|---|---|---|---|
-| 2026-12-21 | 2.33.0 (image), `aws-neuronx-tools` 2.34.29 (host) | trn2.48xlarge, 1 node, Capacity Block | EC2 | `pytorch-inference-vllm-neuronx:0.29.0.1.2.0-neuronx-py314-sdk2.33.0-ubuntu26.04` (`sha256:b9a9015b75a0…`) with `nrtpy` 2.36.47 | `aws-neuronx-runtime-lib` 2.36.8, `aws-neuronx-dkms` 2.32.6 | 66/66 cases match NumPy, probe on 1-64 cores, 20 collective sweeps | this PR |
+| 2026-12-21 | 2.33.0 (image), `aws-neuronx-tools` 2.34.29 (host) | trn2.48xlarge, 1 node, Capacity Block | EC2 | `pytorch-inference-vllm-neuronx:0.29.0.1.2.0-neuronx-py314-sdk2.33.0-ubuntu26.04` (`sha256:b9a9015b75a0…`) with `nrtpy` 2.36.47 | `aws-neuronx-runtime-lib` 2.36.8, `aws-neuronx-dkms` 2.32.6 | 100/100 cases match NumPy, probe on 1-64 cores, 20 collective sweeps | this PR |
