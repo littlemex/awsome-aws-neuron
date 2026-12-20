@@ -65,27 +65,27 @@ Median of three captures, device time in microseconds, from the run of the Verif
 
 | Case | µs | | Case | µs |
 |---|---:|---|---|---:|
-| `dma_s512_q1` | 483.2 | | `act_relu_sbuf` (all five functions) | 88.4 |
-| `dma_s512_q2` | 249.4 | | `act_relu_psum` | 84.2 |
-| `dma_s2048_q1` | 126.6 | | `vec_fp32` | 302.5 |
-| `dma_s8192_q1` | 105.8 | | `vec_bf16` | 166.8 |
-| `dma_s8192_q2` (634 GB/s) | 105.9 | | | |
-| `mm_fp8_tb1_c128` | 34.9 | | `fuse_fused_tb128` | 24.1 |
-| `mm_fp8_tb1_c512` | 118.0 | | `fuse_hbm_tb128` | 31.0 |
-| `mm_fp8_tb128_c512` | 117.2 | | `par_mm` / `par_act` / `par_both` | 60.9 / 88.6 / 89.8 |
-| `mm_bf16_tb128_c512` | 117.9 | | `rms_fp32_tb128` / `rms_bf16_tb128` | 136.6 / 133.1 |
-| `expert_relu2_i4096_tb1` / `tb128` | 149.5 / 173.1 | | `rgate_tok_fp32_tb1` / `tb128` | 453.8 / 453.4 |
-| `expert_swiglu_i4096_tb1` / `tb128` | 204.1 / 214.7 | | `rgate_ch_fp32_tb1` / `tb128` | 13.9 / 456.1 |
-| `expert_swiglu_i2816_tb1` / `tb128` | 149.9 / 164.2 | | `expert_relu2_i4096_tb128_noload` / `thin` | 145.2 / 153.9 |
-| `expert_relu2_i4096_tb1_tuned` / `tb128_tuned` | 138.0 / 158.4 | | | |
+| `nop` | 3.0 | | `act_relu_sbuf` / `act_silu_sbuf` | 88.4 / 88.4 |
+| `dma_s512_q1` | 483.1 | | `act_relu_psum` | 84.3 |
+| `dma_s512_q2` | 248.9 | | `vec_fp32` | 302.5 |
+| `dma_s2048_q1` | 125.5 | | `vec_bf16` | 166.8 |
+| `dma_s8192_q1` | 106.6 | | `fuse_fused_tb128` | 24.7 |
+| `dma_s8192_q2` (629 GB/s) | 106.7 | | `fuse_hbm_tb128` | 30.6 |
+| `mm_fp8_tb1_c128` | 34.8 | | `par_mm` / `par_act` / `par_both` | 61.2 / 88.3 / 90.0 |
+| `mm_fp8_tb1_c512` | 117.4 | | `rms_fp32_tb128` / `rms_bf16_tb128` | 136.6 / 130.6 |
+| `mm_fp8_tb128_c512` | 117.3 | | `rgate_tok_fp32_tb1` / `tb128` | 453.8 / 456.0 |
+| `mm_bf16_tb128_c512` | 117.6 | | `rgate_ch_fp32_tb1` / `tb128` | 13.9 / 453.4 |
+| `expert_relu2_i4096_tb1` / `tb128` | 148.5 / 175.2 | | `rgate_ch_fused_fp32_tb1` | 11.7 |
+| `expert_swiglu_i4096_tb1` / `tb128` | 202.9 / 214.0 | | `expert_relu2_i4096_tb128_noload` / `thin` | 145.7 / 153.8 |
+| `expert_swiglu_i2816_tb1` / `tb128` | 149.7 / 161.7 | | `expert_relu2_i4096_tb1_tuned` / `tb128_tuned` | 138.6 / 158.2 |
 
 What the numbers say, in short:
 
-- A DMA has a fixed cost of about 0.94 µs on its queue, whatever its size. With one queue, halving the block from 512 B to 256 B doubles the time, and at 2 KiB the time is still 19 % above the 8 KiB one; a second queue halves the small-block time. At 8 KiB one logical core reaches 634 GB/s, 87 % of 725 GB/s.
-- A matmul takes about one cycle per moving column: from 128 to 512 columns the time grows by 83 µs for 512 matmuls, against 82 µs at one column per 2.4 GHz cycle. It is the same for 1 or 128 stationary columns. At decode, where the weights are the moving operand, TensorE time follows the weight columns and not the batch.
+- A DMA has a fixed cost of about 0.94 µs on its queue, whatever its size. With one queue, halving the block from 512 B to 256 B doubles the time, and at 2 KiB the time is still 18 % above the 8 KiB one; a second queue halves the small-block time. At 8 KiB one logical core reaches 629 GB/s, 87 % of 725 GB/s.
+- A matmul takes about one cycle per moving column: from 128 to 512 columns the time grows by 82.6 µs for 512 matmuls, against 81.9 µs at one column per 2.4 GHz cycle. It is the same for 1 or 128 stationary columns. At decode, where the weights are the moving operand, TensorE time follows the weight columns and not the batch.
 - ScalarE costs the same for every activation function; the choice between ReLU² and SwiGLU is not decided by the function but by the number of weight matrices (2 against 3) that have to be streamed.
-- An element-wise layer laid out with one token on the partitions uses 1 of 128 lanes: `rgate_tok_fp32_tb1` and `tb128` take the same 454 µs. With the channels on the partitions the one-token case takes 13.9 µs.
-- The expert at decode is limited by TensorE and the weight stream together. Its matmuls stream 262,144 weight columns per physical core, at least 109 µs at one column per cycle, and its 64 MiB of weights need at least 93 µs at 725 GB/s. Without weight DMA (`noload`) the 128-token ReLU² expert takes 145 µs, with only the DMA side (`thin`) 154 µs, and both together 173 µs; the tuned DMA schedule, which closes a gap in the weight stream, brings it to 158 µs.
+- An element-wise layer laid out with one token on the partitions uses 1 of 128 lanes: `rgate_tok_fp32_tb1` and `tb128` take the same 454 µs. With the channels on the partitions the one-token case takes 13.9 µs, and 11.7 µs when `b·h + t` is one instruction.
+- The expert at decode is limited by TensorE and the weight stream together. Its matmuls stream 262,144 weight columns per physical core, at least 109 µs at one column per cycle, and its 64 MiB of weights need at least 93 µs at 725 GB/s. Without weight DMA (`noload`) the 128-token ReLU² expert takes 145.7 µs, with only the DMA side (`thin`) 153.8 µs, and both together 175.2 µs; the tuned DMA schedule, which closes a gap in the weight stream, brings it to 158.2 µs.
 
 ## Known issues
 
@@ -97,4 +97,4 @@ What the numbers say, in short:
 
 | Date | Neuron SDK | Instance | Orchestrator | Container | Host packages | Result | Verified in |
 |---|---|---|---|---|---|---|---|
-| 2026-12-20 | 2.33.0 (image), `aws-neuronx-tools` 2.34.29 (host) | trn2.48xlarge, 1 node, Capacity Block | EC2 | `pytorch-inference-vllm-neuronx:0.29.0.1.2.0-neuronx-py314-sdk2.33.0-ubuntu26.04` (`sha256:b9a9015b75a0…`) | `aws-neuronx-runtime-lib` 2.36.8, `aws-neuronx-dkms` 2.32.6 | 43 cases × 3, 14 checks true, 3 minutes | #39 |
+| 2026-12-20 | 2.33.0 (image), `aws-neuronx-tools` 2.34.29 (host) | trn2.48xlarge, 1 node, Capacity Block | EC2 | `pytorch-inference-vllm-neuronx:0.29.0.1.2.0-neuronx-py314-sdk2.33.0-ubuntu26.04` (`sha256:b9a9015b75a0…`) | `aws-neuronx-runtime-lib` 2.36.8, `aws-neuronx-dkms` 2.32.6 | 45 cases × 3 runs, 15 checks true, 2.5 minutes | #39 |
