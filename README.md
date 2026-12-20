@@ -38,7 +38,7 @@ what actually exists today — not what is planned.
 | [`examples/training/`](./examples/training) — GRPO examples for plain PyTorch, TRL, miles, AReaL, SkyRL and verl on one trn2.3xlarge | In progress |
 | `examples/inference/` | Planned |
 | `examples/use-cases/` | Planned |
-| `micro-benchmarks/` | Planned |
+| [`micro-benchmarks/nki-roofline`](./micro-benchmarks/nki-roofline) — device time of DMA, matmul, activation, element-wise and MoE expert NKI kernels on one NeuronCore of a trn2.48xlarge | In progress |
 | `validation/` | Planned |
 | [`observability/neuron-observer`](./observability/neuron-observer) — Neuron Observer metrics in Prometheus and Grafana on Amazon EKS | In progress |
 
