@@ -196,7 +196,7 @@ def _cases():
         add(f"gather_rows_batched_m{M}", "sparse-rows", ex.gather_rows_batched,
             lambda M=M: dict(table=f32(8192, 512), idx=RNG.integers(0, 8192, (128, M)).astype(np.int32)),
             lambda table, idx: table[idx.T.reshape(-1)].reshape(128, -1), tol=1e-6)
-    for reps in (4096, 8192, 12288, 16384):  # the same matmul unrolled into longer and longer instruction streams
+    for reps in (4096, 8192, 9472, 9536, 12288, 16384):  # the same matmul unrolled into longer and longer instruction streams
         add(f"matmul_rate_bf16_r{reps}", "pipelining", sh.matmul_rate, lambda: dict(st=bf16(128, 128), mv=bf16(128, 512)),
             lambda st, mv, reps=reps: reps * (_np(st).T @ _np(mv)), tol=1e-2, reps=reps)
     for F in (512, 2048, 8192):
