@@ -216,14 +216,14 @@ def close(got, want, tol):
     return err <= tol, err
 
 
-def run(workdir, names, build_only=False):
+def run(workdir, names, build_only=False, cases=None):
     os.environ.setdefault("NEURON_LOGICAL_NC_CONFIG", "2")
     import nki
     from nki.framework.compiled import StandaloneKernel
     if not build_only:
         from nrtpy.nrtpy_model import NrtpyModel
         from nrtpy.nrtpy_tensor import NrtpyTensor
-    cs = _cases()
+    cs = cases or _cases()
     for name in names:
         case = cs[name]
         d = os.path.join(workdir, name)
