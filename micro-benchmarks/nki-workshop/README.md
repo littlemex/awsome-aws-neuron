@@ -79,65 +79,66 @@ Device time (mean of 20 executions, device clock, one physical core unless the c
 
 | Case | µs | | Case | µs |
 |---|---:|---|---|---:|
-| `copy_f512` | 16.0 | | `matmul_rate_fp8` | 239.5 |
-| `add_f512` | 17.5 | | `matmul_rate_fp8_double` | 240.0 |
-| `stream_b512_q1` | 497.0 | | `matmul_rate_bf16_griddefault` | 241.7 |
-| `stream_b512_q2` | 261.8 | | `matmul_rate_bf16_long_grid1` | 10502.2 |
-| `stream_b2048_q1` | 139.2 | | `stream_1g_grid1` | 2581.4 |
-| `stream_b2048_q2` | 108.8 | | `matmul_rate_bf16_long_griddefault` | 10504.0 |
-| `stream_b8192_q1` | 99.3 | | `stream_1g_griddefault` | 1555.9 |
-| `stream_b8192_q2` | 99.3 | | `expert_relu2_t1` | 239.4 |
-| `stream_p4_c2048` | 639.3 | | `expert_swiglu_t1` | 338.9 |
-| `stream_p16_c2048` | 169.7 | | `expert_relu2_t128` | 244.1 |
-| `stream_p32_c2048` | 98.3 | | `expert_swiglu_t128` | 344.2 |
-| `stream_p64_c2048` | 101.6 | | `gather_rows_4096x1024` | 19.1 |
-| `stream_p128_c2048` | 59.2 | | `rmsnorm_t1` | 37.5 |
-| `stream_p128_c512_contiguous` | 64.7 | | `rmsnorm_t128` | 55.3 |
-| `stream_p128_c512_strided` | 65.6 | | `attention_s512` | 31.3 |
-| `matmul_k128_m128_n512` | 17.1 | | `attention_s2048` | 235.5 |
-| `matmul_k1024_m128_n512` | 28.0 | | `stream_p128_c256_contiguous` | 87.4 |
-| `matmul_k1024_m1_n512` | 28.0 | | `stream_p128_c256_strided` | 87.8 |
-| `act_relu` | 21.6 | | `stream_p128_c64_contiguous` | 261.8 |
-| `act_silu` | 21.7 | | `stream_p128_c64_strided` | 261.9 |
-| `act_exp` | 21.7 | | `stream_b1024_q2` | 155.6 |
-| `act_square` | 21.6 | | `stream_b4096_q2` | 103.1 |
-| `mm_relu_fused` | 114.6 | | `stream_b16384_q2` | 98.3 |
-| `mm_relu_hbm` | 121.6 | | `act_seq_relu` | 100.3 |
-| `rmsnorm_qkv_fused_t1` | 41.3 | | `act_seq_exp` | 100.4 |
-| `rmsnorm_qkv_hbm_t1` | 44.4 | | `act_seq_relu_exp` | 100.3 |
-| `rmsnorm_qkv_fused_t128` | 42.0 | | `two_step_fused` | 233.8 |
-| `rmsnorm_qkv_hbm_t128` | 57.2 | | `two_step_hbm` | 410.6 |
-| `two_engines_mm` | 74.3 | | `stream_dtype_fp32` | 103.4 |
-| `two_engines_act` | 101.8 | | `stream_dtype_bf16` | 64.7 |
-| `two_engines_both` | 101.8 | | `stream_dtype_fp8` | 53.1 |
-| `matmul_tiled_128x512x1024` | 27.9 | | `matmul_resident_2048x2048x2048` | 248.9 |
-| `matmul_tiled_1024x1024x1024` | 96.3 | | `matvec_token_stationary` | 247.5 |
-| `matmul_tiled_2048x2048x2048` | 615.9 | | `matvec_weight_stationary` | 146.1 |
-| `matmul_tiled_2048x2048x2048_grid1` | 615.7 | | `live_blocks_2_contiguous` | 24.5 |
-| `matmul_tiled_2048x2048x2048_grid2` | 335.7 | | `live_blocks_2_indirect` | 28.9 |
-| `matmul_tiled_2048x2048x2048_griddefault` | 335.7 | | `live_blocks_4_contiguous` | 29.6 |
-| `stream_256m_grid1` | 659.6 | | `live_blocks_4_indirect` | 34.0 |
-| `stream_256m_grid2` | 403.2 | | `live_blocks_8_contiguous` | 39.6 |
-| `stream_256m_griddefault` | 403.2 | | `live_blocks_8_indirect` | 43.7 |
-| `transpose_128x4096` | 42.2 | | `gather_rows_batched_m1` | 19.0 |
-| `gate_1x8192` | 44.2 | | `gather_rows_batched_m4` | 23.9 |
-| `gate_128x64` | 17.3 | | `gather_rows_batched_m16` | 41.2 |
-| `gate_128x8192` | 81.2 | | `matmul_rate_bf16_r4096` | 903.0 |
-| `stream_exp_depth1` | 510.0 | | `matmul_rate_bf16_r8192` | 1786.9 |
-| `stream_exp_depth2` | 267.0 | | `matmul_rate_bf16_r12288` | 7881.0 |
-| `stream_exp_depth4` | 182.1 | | `matmul_rate_bf16_r16384` | 10502.3 |
-| `matmul_bf16_k1024` | 28.0 | | `count_nonzero_f512` | 45.3 |
-| `matmul_fp8_k1024` | 27.7 | | `count_nonzero_f2048` | 115.2 |
-| `matmul_rate_bf16` | 239.9 | | `count_nonzero_f8192` | 399.1 |
+| `copy_f512` | 15.9 | | `matmul_rate_fp8_double` | 240.0 |
+| `add_f512` | 17.5 | | `matmul_rate_bf16_griddefault` | 241.6 |
+| `stream_b512_q1` | 496.9 | | `matmul_rate_bf16_long_grid1` | 10502.3 |
+| `stream_b512_q2` | 261.9 | | `stream_1g_grid1` | 2581.5 |
+| `stream_b2048_q1` | 139.2 | | `matmul_rate_bf16_long_griddefault` | 10504.1 |
+| `stream_b2048_q2` | 109.6 | | `stream_1g_griddefault` | 1555.3 |
+| `stream_b8192_q1` | 99.2 | | `expert_relu2_t1` | 239.5 |
+| `stream_b8192_q2` | 99.2 | | `expert_swiglu_t1` | 338.9 |
+| `stream_p4_c2048` | 639.3 | | `expert_relu2_t128` | 244.3 |
+| `stream_p16_c2048` | 169.7 | | `expert_swiglu_t128` | 344.2 |
+| `stream_p32_c2048` | 98.3 | | `gather_rows_4096x1024` | 19.1 |
+| `stream_p64_c2048` | 101.6 | | `rmsnorm_t1` | 37.5 |
+| `stream_p128_c2048` | 59.2 | | `rmsnorm_t128` | 55.3 |
+| `stream_p128_c512_contiguous` | 64.6 | | `attention_s512` | 31.4 |
+| `stream_p128_c512_strided` | 65.2 | | `attention_s2048` | 235.8 |
+| `matmul_k128_m128_n512` | 17.0 | | `stream_p128_c256_contiguous` | 87.1 |
+| `matmul_k1024_m128_n512` | 27.9 | | `stream_p128_c256_strided` | 87.4 |
+| `matmul_k1024_m1_n512` | 28.0 | | `stream_p128_c64_contiguous` | 261.7 |
+| `act_relu` | 21.6 | | `stream_p128_c64_strided` | 261.8 |
+| `act_silu` | 21.6 | | `stream_b1024_q2` | 155.6 |
+| `act_exp` | 21.7 | | `stream_b4096_q2` | 102.9 |
+| `act_square` | 21.7 | | `stream_b16384_q2` | 98.2 |
+| `mm_relu_fused` | 114.6 | | `act_seq_relu` | 100.3 |
+| `mm_relu_hbm` | 121.5 | | `act_seq_exp` | 100.4 |
+| `rmsnorm_qkv_fused_t1` | 41.4 | | `act_seq_relu_exp` | 100.3 |
+| `rmsnorm_qkv_hbm_t1` | 44.5 | | `two_step_fused` | 233.4 |
+| `rmsnorm_qkv_fused_t128` | 42.0 | | `two_step_hbm` | 410.8 |
+| `rmsnorm_qkv_hbm_t128` | 57.1 | | `stream_dtype_fp32` | 103.6 |
+| `two_engines_mm` | 74.1 | | `stream_dtype_bf16` | 64.9 |
+| `two_engines_act` | 101.8 | | `stream_dtype_fp8` | 53.2 |
+| `two_engines_both` | 101.8 | | `matmul_resident_2048x2048x2048` | 249.1 |
+| `matmul_tiled_128x512x1024` | 27.8 | | `matvec_token_stationary` | 248.0 |
+| `matmul_tiled_1024x1024x1024` | 96.3 | | `matvec_weight_stationary` | 146.0 |
+| `matmul_tiled_2048x2048x2048` | 616.1 | | `live_blocks_2_contiguous` | 24.4 |
+| `matmul_tiled_2048x2048x2048_grid1` | 615.5 | | `live_blocks_2_indirect` | 28.9 |
+| `matmul_tiled_2048x2048x2048_grid2` | 335.7 | | `live_blocks_4_contiguous` | 29.5 |
+| `matmul_tiled_2048x2048x2048_griddefault` | 335.6 | | `live_blocks_4_indirect` | 33.9 |
+| `stream_256m_grid1` | 659.7 | | `live_blocks_8_contiguous` | 39.4 |
+| `stream_256m_grid2` | 403.2 | | `live_blocks_8_indirect` | 43.7 |
+| `stream_256m_griddefault` | 403.1 | | `gather_rows_batched_m1` | 19.1 |
+| `transpose_128x4096` | 42.1 | | `gather_rows_batched_m4` | 23.9 |
+| `gate_1x8192` | 44.1 | | `gather_rows_batched_m16` | 41.1 |
+| `gate_128x64` | 17.2 | | `matmul_rate_bf16_r4096` | 902.8 |
+| `gate_128x8192` | 81.3 | | `matmul_rate_bf16_r8192` | 1786.9 |
+| `stream_exp_depth1` | 510.1 | | `matmul_rate_bf16_r9472` | 2063.4 |
+| `stream_exp_depth2` | 267.0 | | `matmul_rate_bf16_r9536` | 6119.6 |
+| `stream_exp_depth4` | 182.1 | | `matmul_rate_bf16_r12288` | 7880.9 |
+| `matmul_bf16_k1024` | 27.9 | | `matmul_rate_bf16_r16384` | 10502.4 |
+| `matmul_fp8_k1024` | 27.8 | | `count_nonzero_f512` | 45.1 |
+| `matmul_rate_bf16` | 240.0 | | `count_nonzero_f2048` | 115.6 |
+| `matmul_rate_fp8` | 239.8 | | `count_nonzero_f8192` | 398.4 |
 
 Multi-core probe: time per execution of the slowest core, host clock, 100 executions per core.
 
 | Case | 1 core | 2 | 4 | 16 (one per chip) | 64 |
 |---|---:|---:|---:|---:|---:|
-| `stream_1g_grid1` | 2.636 ms | 2.643 ms | 2.642 ms | 2.649 ms | 2.680 ms |
-| `stream_1g_griddefault` | 1.620 ms | 1.626 ms | 1.627 ms | 1.632 ms | 1.698 ms |
-| `matmul_rate_bf16_long_grid1` | 10.558 ms | 10.567 ms | 10.568 ms | 10.581 ms | 10.612 ms |
-| `matmul_rate_bf16_long_griddefault` | 10.570 ms | 10.578 ms | 10.578 ms | 10.588 ms | 10.625 ms |
+| `stream_1g_grid1` | 2.639 ms | 2.643 ms | 2.643 ms | 2.651 ms | 2.683 ms |
+| `stream_1g_griddefault` | 1.619 ms | 1.627 ms | 1.627 ms | 1.631 ms | 1.699 ms |
+| `matmul_rate_bf16_long_grid1` | 10.559 ms | 10.565 ms | 10.569 ms | 10.581 ms | 10.608 ms |
+| `matmul_rate_bf16_long_griddefault` | 10.570 ms | 10.577 ms | 10.583 ms | 10.602 ms | 10.623 ms |
 
 Collectives: bus bandwidth in GB/s reported by `nccom-test` (BF16, 20 iterations after 5 warm-up).
 
@@ -176,4 +177,4 @@ Collectives: bus bandwidth in GB/s reported by `nccom-test` (BF16, 20 iterations
 
 | Date | Neuron SDK | Instance | Orchestrator | Container | Host packages | Result | Verified in |
 |---|---|---|---|---|---|---|---|
-| 2026-12-21 | 2.33.0 (image), `aws-neuronx-tools` 2.34.29 (host) | trn2.48xlarge, 1 node, Capacity Block | EC2 | `pytorch-inference-vllm-neuronx:0.29.0.1.2.0-neuronx-py314-sdk2.33.0-ubuntu26.04` (`sha256:b9a9015b75a0…`) with `nrtpy` 2.36.47 | `aws-neuronx-runtime-lib` 2.36.8, `aws-neuronx-dkms` 2.32.6 | 100/100 cases match NumPy, probe on 1-64 cores, 20 collective sweeps | this PR |
+| 2026-12-21 | 2.33.0 (image), `aws-neuronx-tools` 2.34.29 (host) | trn2.48xlarge, 1 node, Capacity Block | EC2 | `pytorch-inference-vllm-neuronx:0.29.0.1.2.0-neuronx-py314-sdk2.33.0-ubuntu26.04` (`sha256:b9a9015b75a0…`) with `nrtpy` 2.36.47 | `aws-neuronx-runtime-lib` 2.36.8, `aws-neuronx-dkms` 2.32.6 | 102/102 cases match NumPy, probe on 1-64 cores, 20 collective sweeps | this PR |
