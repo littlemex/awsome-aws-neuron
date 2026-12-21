@@ -9,7 +9,7 @@ Groups:
   mm_fp8       the same for FP8 e4m3, with and without the double_row mode.
   act_rate     act_sequence (relu) unrolled 4096 to 12288 times: whether ScalarE has a boundary in the number of
                instructions like the one matmul_rate shows on TensorE.
-  stream_grid  stream over 32 MiB, every DMA size per partition from 256 B to 32 KiB, with one and two trigger queues.
+  stream_grid  stream over 32 MiB, every DMA size per partition from 256 B to 16 KiB, with one and two trigger queues.
   exp_depth    stream_exp over 64 MiB for block widths 512, 2048 and 8192 and 1 to 8 SBUF slots.
 The points are built and timed exactly like workshop.py cases (same reference check, same device clock).
 """
@@ -52,7 +52,7 @@ def sweep_cases():
     for r in (4096, 8192, 9472, 9536, 12288):
         add(f"act_rate_r{r}", "act_rate", ex.act_sequence, lambda: dict(a=w.f32(128, 512)),
             lambda a: np.maximum(a, 0), tol=1e-6, ops=("relu",), reps=r)
-    for blk in (256, 512, 1024, 2048, 4096, 8192, 16384, 32768):
+    for blk in (256, 512, 1024, 2048, 4096, 8192, 16384):  # stream keeps 8 slots, so 16 KiB is the largest that fits
         for q in (1, 2):
             n = (32 << 20) // (128 * blk)
             add(f"stream_grid_b{blk}_q{q}", "stream_grid", b.stream, lambda n=n, blk=blk: dict(a=w.f32(n, 128 * blk // 4)),
