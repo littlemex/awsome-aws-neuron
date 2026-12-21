@@ -4,6 +4,7 @@
 #   export AWS_REGION=ap-southeast-4 CLUSTER_NAME=neuron-eks
 #   CAPACITY_TYPE=SPOT ./1.add-neuron-nodegroup.sh
 #   CAPACITY_TYPE=CAPACITY_BLOCK CAPACITY_RESERVATION_ID=cr-0123456789abcdef0 ./1.add-neuron-nodegroup.sh
+#   EFA_INTERFACES=1 CAPACITY_TYPE=SPOT ./1.add-neuron-nodegroup.sh   # attach EFA and install its device plugin
 set -euo pipefail
 : "${AWS_REGION:?set AWS_REGION}" "${CLUSTER_NAME:?set CLUSTER_NAME}" "${CAPACITY_TYPE:?set CAPACITY_TYPE (CAPACITY_BLOCK, SPOT or ON_DEMAND)}"
 SUFFIX=$(echo "$CAPACITY_TYPE" | tr 'A-Z_' 'a-z-')
@@ -14,6 +15,7 @@ aws cloudformation deploy --region "$AWS_REGION" --stack-name "$CLUSTER_NAME-$NO
   --parameter-overrides ClusterName="$CLUSTER_NAME" NodeGroupName="$NODE_GROUP" \
     PrivateSubnetId="$(out "$CLUSTER_NAME-vpc" PrivateSubnetId)" NodeRoleArn="$(out "$CLUSTER_NAME" NodeRoleArn)" \
     CapacityType="$CAPACITY_TYPE" CapacityReservationId="${CAPACITY_RESERVATION_ID:-}" \
-    NodeCount="${NODE_COUNT:-1}" InstanceType="${INSTANCE_TYPE:-trn2.3xlarge}"
+    NodeCount="${NODE_COUNT:-1}" InstanceType="${INSTANCE_TYPE:-trn2.3xlarge}" \
+    EfaInterfaces="${EFA_INTERFACES:-0}" ClusterSecurityGroupId="$(out "$CLUSTER_NAME" ClusterSecurityGroupId)"
 kubectl get nodes -l "eks.amazonaws.com/nodegroup=$NODE_GROUP" \
-  -o custom-columns='NAME:.metadata.name,CAPACITY:.metadata.labels.eks\.amazonaws\.com/capacityType,NEURON:.status.allocatable.aws\.amazon\.com/neuron,CORES:.status.allocatable.aws\.amazon\.com/neuroncore'
+  -o custom-columns='NAME:.metadata.name,CAPACITY:.metadata.labels.eks\.amazonaws\.com/capacityType,NEURON:.status.allocatable.aws\.amazon\.com/neuron,CORES:.status.allocatable.aws\.amazon\.com/neuroncore,EFA:.status.allocatable.vpc\.amazonaws\.com/efa'
