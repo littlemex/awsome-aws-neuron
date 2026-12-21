@@ -61,6 +61,18 @@ To run only part of the collectives sweep:
 OPS=all_reduce RANKS="8 64" micro-benchmarks/nki-workshop/collectives.sh
 ```
 
+To run the parameter sweeps of `sweeps.py` (matmul shapes, FP8, the ScalarE instruction count, the DMA size grid and the pipeline depth), all groups or only some:
+
+```bash
+micro-benchmarks/nki-workshop/sweeps.sh
+```
+
+```bash
+micro-benchmarks/nki-workshop/sweeps.sh act_rate exp_depth
+```
+
+`sweeps.sh` writes one line per point to `RESULT_DIR/sweeps.jsonl` (default `~/awsome-aws-neuron-results/nki-workshop-sweeps`), in the same format as `cases.jsonl`.
+
 ## Results
 
 Device time (mean of 20 executions, device clock, one physical core unless the case name says `grid2` or `griddefault`) from the run of the Verified environment row below. Every case matched NumPy.
@@ -156,7 +168,7 @@ Collectives: bus bandwidth in GB/s reported by `nccom-test` (BF16, 20 iterations
 
 - The time of a case includes the fixed cost of one kernel launch on the device, about 16 µs (`copy_f512`). Compare cases with each other, or subtract it.
 - `workshop.py cores` times each core with the host clock. With executions shorter than about a millisecond, 64 host threads that launch one after the other set the time instead of the device; the probe therefore uses the `*_long_*` and `stream_1g_*` cases, which take several milliseconds each.
-- A kernel unrolled into a very long instruction stream gets slower per instruction: `matmul_rate_bf16_r9472` runs at 0.218 µs per matmul and `r9536` at 0.642 µs. Above that count the compiler attaches a semaphore wait on the previous matmul to every matmul instruction (visible in the `neuron-explorer` instruction operands), so the matmuls no longer overlap. The boundary is set by the number of instructions: with 128 or 256 moving columns it sits between 9216 and 9728 as well.
+- A kernel unrolled into a very long instruction stream gets slower per instruction: `matmul_rate_bf16_r9472` runs at 0.218 µs per matmul and `r9536` at 0.642 µs. Above that count the compiler attaches a semaphore wait on the previous matmul to every matmul instruction (visible in the `neuron-explorer` instruction operands), so the matmuls no longer overlap. The boundary is set by the number of instructions: with 128 or 256 moving columns it sits between 9216 and 9728 as well. ScalarE shows the same boundary: `act_sequence` with relu on [128, 512] takes 0.333 µs per instruction at 9472 and 0.664 µs at 9536 (`act_rate` in `sweeps.py`).
 - `nccom-test` reports a failure for message sizes that the rank count does not divide; `summarize.py` drops those sizes.
 - The numbers are for this compiler and runtime. A newer `neuronx-cc` can schedule the same kernel differently.
 
