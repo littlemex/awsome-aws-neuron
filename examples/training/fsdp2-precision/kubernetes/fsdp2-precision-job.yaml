@@ -9,21 +9,13 @@ metadata:
   name: fsdp2-precision
 spec:
   backoffLimit: 0
-  # OPERATIONAL OVERRIDE for this run only (not committed): the shared CB node this example is
-  # pinned to keeps cycling a contending session's long-running Job, so waiting Pending can take
-  # much longer than this example's own 1h default. Reverted to 3600 before the final commit.
-  activeDeadlineSeconds: 21600
+  activeDeadlineSeconds: 3600
   template:
     metadata:
       labels:
         app.kubernetes.io/name: fsdp2-precision
     spec:
       restartPolicy: Never
-      # OPERATIONAL OVERRIDE for this shared test cluster only -- not committed to the repo
-      # (a public example cannot hardcode one account's node name). Pins to the CB node this
-      # example is allowed to use; the other CB node runs an unrelated session's long-lived pod.
-      nodeSelector:
-        kubernetes.io/hostname: ip-10-0-27-2.sa-east-1.compute.internal
       tolerations:
         - key: aws.amazon.com/neuron
           operator: Exists
