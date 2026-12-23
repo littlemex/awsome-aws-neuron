@@ -89,7 +89,7 @@ software, at three different layers, before they would reach that same hardware 
 ## Prerequisites
 
 - An Amazon EKS cluster with a Trainium node group, for example from [`architectures/amazon-eks`](../../../architectures/amazon-eks/), and `kubectl` pointing at it.
-- The node group advertises the `aws.amazon.com/neuron` resource (Neuron device plugin); the Job requests one device (the whole chip: 4 NeuronCores at the default LNC1) and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint.
+- The node group advertises the `aws.amazon.com/neuron` resource (Neuron device plugin); the Job requests one device (the whole chip: 4 logical NeuronCores at the default LNC2, confirmed with `neuron-ls` -- trn2.3xlarge's 8 physical NeuronCores pair up into 4 under LNC2; LNC1 would give 8) and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint.
 - The Job installs `transformers` (pinned, matching the sibling `grpo-*` examples) and
   `pandas`/`pyarrow` (to read `neuron-explorer`'s parquet output) at startup. It does **not**
   install `torchao`: the `torch-neuronx` DLC already ships the Neuron fork of it, which registers
@@ -156,13 +156,68 @@ kubectl delete job fsdp2-precision
 kubectl delete configmap fsdp2-precision-scripts
 ```
 
+## Does a different scale configuration let `float8` training run?
+
+`torch_neuronx`'s rejection message names configurations it did not try -- "Use float32
+tensorwise or rowwise scales, or float8_e8m0fnu MXFP8 scales" -- so `scale_config_probe.py`
+tried the ones it names: `torchao`'s `rowwise` and `rowwise_with_gw_hp` recipes, `torch._scaled_mm`
+called directly with explicit `float32` tensorwise/rowwise scales, and the FSDP2-wrapped case
+side by side with the same unwrapped case, each with `TorchDispatchMode` recording every
+dispatched op's real dtype/shape/device. It is a standalone investigation script, run manually
+(not wired into `run.sh`'s automated Job):
+
+```bash
+python3 scale_config_probe.py --result-file /work/scale-probe.json --profile \
+    --profile-root /work/scale-probe-profile --capture-plan /work/scale-probe-profile/plan.json
+python3 scale_config_probe.py --result-file /work/scale-probe.json \
+    --capture-only --capture-plan /work/scale-probe-profile/plan.json
+```
+
+**No scale configuration changes the outcome.** `torch._scaled_mm(float8_e4m3fn, ...)` is
+rejected the same way under both `tensorwise` and `rowwise` scales; only `float8_e5m2` (not
+`float8_e4m3fn`) reaches a real forward on this chip, but `.backward()` on that raw call then
+raises `RuntimeError: derivative for aten::_scaled_mm is not implemented` -- expected, since
+PyTorch's own `tools/autograd/derivatives.yaml` has no entry for `_scaled_mm` on any backend;
+`torchao`'s `Float8Linear` works around this with its own `torch.autograd.Function`, not by
+relying on autograd finding a formula for the raw op.
+
+Running the real training entry point -- `Float8LinearConfig.from_recipe_name()` for
+`tensorwise`/`rowwise`/`rowwise_with_gw_hp` -- on a bare top-level `nn.Linear` appeared to
+"run" for every recipe, with no exception and real loss/gradient/weight-change numbers. That
+result turned out to be a methodological artifact of testing on a *bare* `nn.Linear`, not a
+real pass on this chip: `convert_to_float8_training(model, config=...)` replaces `model`'s
+*child* modules, and a top-level `nn.Linear` passed directly as `model` has no children for it
+to replace, so the module silently stayed a plain `nn.Linear` the entire time. `TorchDispatchMode`
+confirms this directly -- the dispatched ops for that "successful" step are exactly
+`aten.linear`/`aten.linear_backward` (an ordinary high-precision linear and its backward), with
+no scale computation (`abs`/`max`/`clamp`/`reciprocal`/`mul`) and no fp8-named op anywhere in the
+trace. (Blocking `torch_neuronx`'s CPU-fallback-for-unimplemented-ops mechanism with
+`TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` -- the leading alternative hypothesis, since
+unsupported ops fall back to CPU by default on this platform -- changed nothing either: the same
+plain `aten.linear` ops ran the same way whether or not the fallback was blocked, which is exactly
+what "never converted to `Float8Linear`" predicts and "silently ran on the CPU" does not, since a
+genuinely-blocked CPU fallback would have turned a real fp8 op into a hard error instead.)
+
+Rerunning the same default (`tensorwise`) config on a model that *does* have a real child
+`nn.Linear` to convert -- `nn.Sequential(nn.Linear(64, 64), nn.Linear(64, 64))`, once with FSDP2's
+`fully_shard` and once without -- reproduces the conversion for real: `TorchDispatchMode` shows
+the genuine dynamic-scaling ops (`abs`/`max`/`clamp`/`reciprocal`/`mul`/`_to_copy` to cast to
+`float8_e4m3fn`) running before the **same** `NotImplementedError` as the main `float8` mode, in
+**both** the FSDP2 and the no-FSDP2 case, with an identical error message. **FSDP2 is not the
+cause**: the rejection is unconditional on this chip, with or without FSDP2's wrapping -- it never
+reaches a point where a DTensor-wrapped scale's shape could matter, because `torch._scaled_mm`'s
+own Python-level dtype check (`torch_neuronx/utils.py`'s `is_float8_e4m3fn_supported()`, gating
+`torch_neuronx/python_ops/scaled_mm.py`'s decomposition) rejects the dtype before any op reaches
+that stage, in both cases.
+
 ## Known limits
 
 - This is a smoke test of each precision path, not a benchmark: 5 steps of a tiny (4-layer, 256-hidden) model is enough to tell whether a mode runs and moves its weights, not to compare throughput at a useful scale.
-- `float8`'s failure is `torch_neuronx`'s own `_scaled_mm` lowering rejecting torchao's default
-  scale configuration, not the `is_trn3()` gate; a different scale configuration (the error
-  message suggests `float32` tensorwise/rowwise scales, or `float8_e8m0fnu` MXFP8 scales) might
-  run on this chip, and that is a natural follow-up this example does not explore.
+- `float8`'s failure is `torch_neuronx`'s own `_scaled_mm` lowering rejecting the fp8 dtype itself
+  (`is_float8_e4m3fn_supported()` returns `False` on trn1/trn2), not the `is_trn3()` gate and not
+  a scale-configuration choice -- see "Does a different scale configuration let `float8` training
+  run?" above; every configuration this example tried (`rowwise`, `rowwise_with_gw_hp`, explicit
+  `float32` tensorwise/rowwise scales, with and without FSDP2) hits the identical rejection.
 - `mxfp8-neuron`'s failure is the `is_trn3()` gate as wired into `torchao-neuron`'s op
   registration; a different SDK or `torchao-neuron` build could move exactly where the error is
   raised without changing the conclusion (no `neuron::` op is registered below `trn3`).
@@ -183,4 +238,5 @@ kubectl delete configmap fsdp2-precision-scripts
 
 | Date | Neuron SDK | Instance | Orchestrator | Container | Result | Verified in |
 |---|---|---|---|---|---|---|
-| 2026-12-24 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block, LNC1 (4 ranks) | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | `bf16`/`fp32-master` ran; `float8`/`mxfp8`/`mxfp8-neuron` each raised as described above; NKI check ran `float8_e4m3`/`float8_e5m2` with instruction-level `src1_dtype`/`src2_dtype` of `fp8e4`/`fp8e5`, `float8_e4m3fn` rejected pre-compile | commit `86bef05` |
+| 2026-12-24 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block, LNC2 (4 ranks; confirmed with `neuron-ls` and `$NEURON_LOGICAL_NC_CONFIG`, both `2` -- trn2.3xlarge's 8 physical NeuronCores pair up into 4 logical ones under the default LNC2, not LNC1, which would give 8) | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | `bf16`/`fp32-master` ran; `float8`/`mxfp8`/`mxfp8-neuron` each raised as described above; NKI check ran `float8_e4m3`/`float8_e5m2` with instruction-level `src1_dtype`/`src2_dtype` of `fp8e4`/`fp8e5`, `float8_e4m3fn` rejected pre-compile | commit `86bef05` |
+| 2026-12-24 | 2.34.0 | same node/instance as above (re-confirmed LNC2 via `neuron-ls`) | Amazon EKS 1.36 | same image as above | `scale_config_probe.py` follow-up: `rowwise`/`rowwise_with_gw_hp` recipes and explicit `float32` tensorwise/rowwise `torch._scaled_mm` scales all hit the identical rejection as the default config; the FSDP2-wrapped and no-FSDP2 cases of the same model+config raise the identical `NotImplementedError` (FSDP2 is not the cause); `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` changes nothing (no CPU fallback was involved) | this commit |

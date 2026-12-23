@@ -319,9 +319,11 @@ def main() -> None:
     rank = int(os.environ.get("RANK", "0"))
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
     world = int(os.environ.get("WORLD_SIZE", "1"))
-    # One process per NeuronCore of the chip the device plugin gave this pod (default LNC1: 4
-    # physical cores for one `aws.amazon.com/neuron` device). Requesting the whole chip (as this
-    # Job does) does not make the device plugin set NEURON_RT_VISIBLE_CORES at all -- it is set
+    # One process per NeuronCore of the chip the device plugin gave this pod (default LNC2: 4
+    # logical cores for one `aws.amazon.com/neuron` device -- trn2.3xlarge's 8 physical
+    # NeuronCores pair up into 4 under LNC2; confirmed with `neuron-ls` and
+    # `$NEURON_LOGICAL_NC_CONFIG`, both report `2`, not LNC1, which would give 8). Requesting the
+    # whole chip (as this Job does) does not make the device plugin set NEURON_RT_VISIBLE_CORES at all -- it is set
     # only when a pod is given a specific subset of a chip's cores -- so the un-set case means
     # "every core of this exclusively-owned chip is ours", and each rank takes core `LOCAL_RANK`
     # directly. Must be set before torch_neuronx opens the runtime.
