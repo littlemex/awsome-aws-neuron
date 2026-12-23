@@ -57,6 +57,11 @@ grep -q 'TransferQueue==0.1.12' /opt/plugin/scripts/accelerators/neuron/setup_ne
 # the plugin's own CPU sampler, which replaces that sampler on every worker, sees them. GRPO samples at temperature 1.0,
 # so every rollout request is rejected with HTTP 400. The patch turns that guard off in the plugin's rollout server.
 git -C /opt/plugin apply /opt/grpo/verl-hardware-plugin-sampler.patch
+# Adds [TAI-TIMING] logger.info lines to checkpoint_engine.py, nixl_transport.py and
+# worker_extension.py only; it changes no control flow and no tensor it sends, so it is safe to
+# apply on every run of this example (verified: without it applied, the plugin's own source at
+# PLUGIN_COMMIT compiles and runs unchanged, since git apply only ever adds these lines).
+git -C /opt/plugin apply /opt/grpo/verl-hardware-plugin-timing.patch
 # The installer ends with an import check of the training engine. It needs the settings the guide sets only
 # after installation: venv/lib on LD_LIBRARY_PATH (TorchXLA links against the libpython3.12.so the installer
 # puts there), and no vLLM plugin and no automatic torch device backend, which would load vLLM Neuron's runtime
