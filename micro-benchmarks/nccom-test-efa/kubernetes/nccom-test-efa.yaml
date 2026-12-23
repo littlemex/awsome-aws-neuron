@@ -1,0 +1,189 @@
+# Two-node EFA collective test on Trainium 2 (Issue #20, step 6): a launcher Job (one pod, rank 0)
+# and a worker Job (one pod), each with the whole Neuron device and the EFA interface of one
+# trn2.3xlarge, on two different nodes. The launcher runs nccom-test's mpi mode over SSH to the
+# worker (see README.md: nccom-test has no launch mode but mpi and slurm, and slurm does not apply
+# here). The SSH keypair is generated fresh for the run by run.sh and carried in the Secret below;
+# it authorizes nothing but one pod of this Job reaching the other's sshd for this run's lifetime.
+# The scripts and the Secret's keys come from the ConfigMap nccom-test-efa-scripts and the Secret
+# nccom-test-efa-ssh (see run.sh).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: nccom-test-efa-ssh
+type: Opaque
+data:
+  id_ed25519: NCCOM_TEST_SSH_PRIVATE_KEY_B64
+  id_ed25519.pub: NCCOM_TEST_SSH_PUBLIC_KEY_B64
+---
+# Headless: resolving this name returns the worker pod's own IP, which the launcher's mpirun needs
+# to reach it directly over the node network (and, for the collective itself, over EFA).
+apiVersion: v1
+kind: Service
+metadata:
+  name: nccom-test-efa-worker
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: nccom-test-efa
+    app.kubernetes.io/component: worker
+  ports:
+    - port: 22
+      name: ssh
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nccom-test-efa-worker
+  labels:
+    app.kubernetes.io/name: nccom-test-efa
+    app.kubernetes.io/component: worker
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nccom-test-efa
+        app.kubernetes.io/component: worker
+    spec:
+      restartPolicy: Never
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: nccom-test-efa
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: worker
+          image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8
+          command: ["bash", "/opt/nccom/worker.sh"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: NCCOM_TEST_WORKER_TIMEOUT
+              value: "1700"
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              aws.amazon.com/neuron: 1
+              vpc.amazonaws.com/efa: 1
+              memory: 2Gi
+          volumeMounts:
+            - name: scripts
+              mountPath: /opt/nccom
+            - name: ssh-keys
+              mountPath: /etc/nccom-test-ssh
+              readOnly: true
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: scripts
+          configMap:
+            name: nccom-test-efa-scripts
+        - name: ssh-keys
+          secret:
+            secretName: nccom-test-efa-ssh
+            items:
+              - key: id_ed25519.pub
+                path: id_ed25519.pub
+                mode: 0o644
+        - name: work
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nccom-test-efa-launcher
+  labels:
+    app.kubernetes.io/name: nccom-test-efa
+    app.kubernetes.io/component: launcher
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nccom-test-efa
+        app.kubernetes.io/component: launcher
+    spec:
+      restartPolicy: Never
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: nccom-test-efa
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: launcher
+          image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8
+          command: ["bash", "/opt/nccom/launcher.sh"]
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: NCCOM_WORKER_HOST
+              value: nccom-test-efa-worker
+            - name: NCCOM_OP
+              value: allr
+            - name: NCCOM_WORKERS
+              value: "2"
+            - name: NCCOM_MINBYTES
+              value: 1K
+            - name: NCCOM_MAXBYTES
+              value: 1G
+            - name: NCCOM_STEPFACTOR
+              value: "8"
+            - name: NCCOM_DATATYPE
+              value: fp32
+            - name: NCCOM_ROOT_COMM_PORT
+              value: "45654"
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              aws.amazon.com/neuron: 1
+              vpc.amazonaws.com/efa: 1
+              memory: 2Gi
+          volumeMounts:
+            - name: scripts
+              mountPath: /opt/nccom
+            - name: ssh-keys
+              mountPath: /etc/nccom-test-ssh
+              readOnly: true
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: scripts
+          configMap:
+            name: nccom-test-efa-scripts
+        - name: ssh-keys
+          secret:
+            secretName: nccom-test-efa-ssh
+            items:
+              - key: id_ed25519
+                path: id_ed25519
+                mode: 0o600
+        - name: work
+          emptyDir:
+            sizeLimit: 1Gi

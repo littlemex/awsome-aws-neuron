@@ -39,6 +39,7 @@ what actually exists today — not what is planned.
 | `examples/inference/` | Planned |
 | `examples/use-cases/` | Planned |
 | [`micro-benchmarks/nki-roofline`](./micro-benchmarks/nki-roofline) — device time of DMA, matmul, activation, element-wise and MoE expert NKI kernels on one NeuronCore of a trn2.48xlarge | In progress |
+| [`micro-benchmarks/nccom-tests`](./micro-benchmarks/nccom-tests) — two-node EFA collective test (`nccom-test`) on two `trn2.48xlarge` | In progress |
 | `validation/` | Planned |
 | [`observability/neuron-observer`](./observability/neuron-observer) — Neuron Observer metrics in Prometheus and Grafana on Amazon EKS | In progress |
 
@@ -88,8 +89,12 @@ exporters will live under `observability/`.
 
 ## Micro-benchmarks
 
-Planned. Collective-communication and kernel-level micro-benchmarks for
-Trainium/Inferentia will live under `micro-benchmarks/`.
+Collective-communication and kernel-level micro-benchmarks for
+Trainium/Inferentia live under `micro-benchmarks/`.
+
+| Name | Category | Usage |
+| --- | --- | --- |
+| [`nccom-test-efa`](./micro-benchmarks/nccom-test-efa) | Collective communication | Two-node `nccom-test` collective over EFA on two `trn2.3xlarge` nodes ([Issue #20](https://github.com/littlemex/awsome-aws-neuron/issues/20) step 6) |
 
 ## Contributing
 
