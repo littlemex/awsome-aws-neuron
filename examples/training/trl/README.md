@@ -52,6 +52,7 @@ The result file ends with the example's checks, `device_is_neuron`, `all_steps_r
 | `--eval-data` | (none) | Parquet of `{messages, label}` rows for a greedy before/after GSM8K accuracy check, run with the same chat template GRPOTrainer applies to build training prompts (`apply_chat_template(..., tokenize=False, add_generation_prompt=True)`, no extra kwargs on either side) |
 | `--eval-n` | 100 | Rows of `--eval-data` to use, from the start |
 | `--eval-max-new` | 256 | Generation length for the evaluation |
+| `--eval-max-prompt-len` | 256 | Padded prompt length for the evaluation; every row pads (left) to this length and generates exactly `--eval-max-new` tokens, so Neuron compiles the generation graph once instead of once per distinct prompt length |
 | `--push-url` | `$RL_PUSHGATEWAY_URL` | Pushgateway base URL; when set, every logged step is pushed as `rl_*` gauges |
 | `--run` | `$RL_RUN` or `grpo-trl` | Value of the `run` label of the pushed metrics |
 | `--out` | `/tmp/trl-out` | Trainer output directory |

@@ -67,21 +67,30 @@ def boxed_correct(text: str, label: str) -> bool:
     return bool(found) and found[-1].replace(",", "").strip() == label.replace(",", "").strip()
 
 
-def evaluate_gsm8k(trainer, tokenizer, eval_rows, max_new_tokens: int) -> int:
+def evaluate_gsm8k(trainer, tokenizer, eval_rows, max_new_tokens: int, max_prompt_len: int) -> int:
     """Greedy accuracy on a fixed set of {messages, label} rows, with the same chat template GRPOTrainer itself
     applies to build training prompts (tokenize=False, add_generation_prompt=True, no extra template kwargs), so
-    training and evaluation never see a different prompt format for the same model."""
+    training and evaluation never see a different prompt format for the same model.
+
+    Every call pads to the same (max_prompt_len, max_new_tokens) shape, left-padding the prompt, so Neuron
+    compiles the generation graph once and reuses it for every row instead of once per distinct prompt length."""
     model = trainer.model
     model.eval()
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "left"
     correct = 0
     with torch.no_grad():
-        for messages, label in eval_rows:
+        for i, (messages, label) in enumerate(eval_rows):
             prompt = tokenizer.apply_chat_template(list(messages), tokenize=False, add_generation_prompt=True)
-            inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
-            out = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False,
-                                  pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id)
+            inputs = tokenizer(prompt, return_tensors="pt", padding="max_length", truncation=True,
+                               max_length=max_prompt_len).to(model.device)
+            out = model.generate(**inputs, max_new_tokens=max_new_tokens, min_new_tokens=max_new_tokens,
+                                 do_sample=False, pad_token_id=tokenizer.pad_token_id)
             text = tokenizer.decode(out[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
             correct += boxed_correct(text, label)
+            if (i + 1) % 10 == 0:
+                print(f"[INFO] eval {i + 1}/{len(eval_rows)}: {correct} correct so far", flush=True)
     model.train()
     return correct
 
@@ -99,6 +108,8 @@ def main() -> None:
     p.add_argument("--eval-data", default="", help="parquet of {messages, label} rows for a before/after GSM8K check")
     p.add_argument("--eval-n", type=int, default=100, help="rows of --eval-data to use, from the start")
     p.add_argument("--eval-max-new", type=int, default=256, help="generation length for the evaluation")
+    p.add_argument("--eval-max-prompt-len", type=int, default=256,
+                   help="padded prompt length for the evaluation, so every call compiles the same Neuron graph")
     p.add_argument("--push-url", default=os.environ.get("RL_PUSHGATEWAY_URL", ""))
     p.add_argument("--run", default=os.environ.get("RL_RUN", "grpo-trl"))
     p.add_argument("--result-file", default=os.environ.get("RL_RESULT_FILE", ""),
@@ -126,11 +137,11 @@ def main() -> None:
 
     before = next(trainer.model.parameters()).detach().float().cpu().clone()
     tokenizer = getattr(trainer, "processing_class", None) or trainer.tokenizer
-    eval_before = evaluate_gsm8k(trainer, tokenizer, eval_rows, a.eval_max_new) if eval_rows else None
+    eval_before = evaluate_gsm8k(trainer, tokenizer, eval_rows, a.eval_max_new, a.eval_max_prompt_len) if eval_rows else None
     if eval_rows:
         print(f"[INFO] GSM8K before training: {eval_before}/{len(eval_rows)}", flush=True)
     trainer.train()
-    eval_after = evaluate_gsm8k(trainer, tokenizer, eval_rows, a.eval_max_new) if eval_rows else None
+    eval_after = evaluate_gsm8k(trainer, tokenizer, eval_rows, a.eval_max_new, a.eval_max_prompt_len) if eval_rows else None
     if eval_rows:
         print(f"[INFO] GSM8K after training: {eval_after}/{len(eval_rows)}", flush=True)
     moved = (next(trainer.model.parameters()).detach().float().cpu() - before).abs().max().item()
