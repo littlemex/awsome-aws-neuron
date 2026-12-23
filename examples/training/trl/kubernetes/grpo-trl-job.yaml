@@ -6,7 +6,7 @@ metadata:
   name: grpo-trl
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 10800
+  activeDeadlineSeconds: 21600
   template:
     metadata:
       labels:

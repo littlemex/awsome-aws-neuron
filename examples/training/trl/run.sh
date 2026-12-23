@@ -8,4 +8,4 @@ cd "$(dirname "$0")"
 exec python3 ../../common/run_example.py --job-file kubernetes/grpo-trl-job.yaml --configmap grpo-trl-scripts \
   --file grpo_trl.py --file prepare_gsm8k.py --file requirements.txt \
   --pass-env RL_PUSHGATEWAY_URL --pass-env TRAIN_STEPS --pass-env LEARNING_RATE --pass-env MAX_COMPLETION_LEN \
-  --pass-env REWARD --pass-env EVAL_N --pass-env EVAL_MAX_NEW --pass-env TRAIN_ROWS --timeout 10800
+  --pass-env REWARD --pass-env EVAL_N --pass-env EVAL_MAX_NEW --pass-env TRAIN_ROWS --timeout 21600
