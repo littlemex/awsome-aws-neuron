@@ -88,6 +88,7 @@ kubectl delete configmap grpo-trl-scripts
 - TRL 1.20.0 loads a model given by path with `device_map="auto"` on any device other than the CPU or MPS ([`create_model_from_path`](https://github.com/huggingface/trl/blob/v1.20.0/trl/trainer/utils.py#L1445-L1446)). On a trn2.3xlarge that spreads the model over all four logical NeuronCores, and gradient clipping across them fails with `NRT Execution error occurred on Neuron for operation=aten::_foreach_mul_.Tensor` (with `foreach=False`, the same error names `aten::mul_.Tensor`). The script sets `device_map=None`, which keeps the model on one NeuronCore.
 - vLLM generation (`use_vllm=True`) was not tried in this example.
 - The first step compiles every graph and dominates a short run.
+- `gradient_nonzero` can fail on a real learning run without anything being wrong, for the same reason as in `grpo-miles`: GRPO's advantage is the reward normalized within its own group of completions, so a step whose group all got the same reward has zero advantage and an exactly-zero gradient by construction. The `LEARNING_RATE=3e-6` run above had this on 96 of its 200 steps; `passed` stays strict about it rather than special-casing it, so a result with only this check false is a normal GRPO run, not a broken one.
 
 ## Verified environment
 
@@ -95,3 +96,6 @@ kubectl delete configmap grpo-trl-scripts
 |---|---|---|---|---|---|---|
 | 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps with transformers' default optimizer (`adamw_torch_fused`), grad norm 22.50 and 22.87, weights updated, 5 minutes | #3 |
 | 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps with transformers' default optimizer (`adamw_torch_fused`), grad norm 22.50 and 22.87, weights updated, 5 minutes, pinned inputs | #17 |
+| 2026-12-23 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | `TRAIN_STEPS=200 LEARNING_RATE=3e-6 EVAL_N=100 TRAIN_ROWS=7473`: GSM8K accuracy 51/100 before training to 49/100 after (greedy), weights_moved true, 5h28m | #26, #37 |
+
+Unlike `grpo-miles` (3e-6 destabilizes a 150+ rollout run there, see that example's README), this one 3e-6 run did not collapse - it stayed flat instead. A lower-learning-rate replicate is needed before concluding whether TRL's useful learning rate range differs from miles'.
