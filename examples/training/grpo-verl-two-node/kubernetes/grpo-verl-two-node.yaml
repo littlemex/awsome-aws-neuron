@@ -84,6 +84,8 @@ spec:
               value: GRPO_MODEL_HF_REPO_VALUE
             - name: MODEL_REVISION
               value: GRPO_MODEL_REVISION_VALUE
+            - name: GRPO_TIMING_VARIANT
+              value: GRPO_TIMING_VARIANT_VALUE
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
@@ -168,6 +170,8 @@ spec:
               value: GRPO_MODEL_REVISION_VALUE
             - name: GRPO_BUCKET_MB
               value: "GRPO_BUCKET_MB_VALUE"
+            - name: GRPO_TIMING_VARIANT
+              value: GRPO_TIMING_VARIANT_VALUE
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
