@@ -1,0 +1,64 @@
+# FSDP2 precision smoke test of examples/training/fsdp2-precision on one Trainium2 chip: BF16,
+# FP32-master+BF16, torchao Float8Linear and torchao MXFP8Linear, each either running or raising
+# with the exact error recorded; then a forward-only NKI nc_matmul micro-check with float8
+# operands and platform_target="trn2", independent of any training framework's own gating.
+# The scripts come from the ConfigMap fsdp2-precision-scripts, which run.sh creates.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fsdp2-precision
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fsdp2-precision
+    spec:
+      restartPolicy: Never
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+        - key: fsdp2-precision
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: fsdp2-precision
+          image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8
+          env:
+            - name: RL_RESULT_FILE
+              value: /work/result.json
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              # No pip install: torch-neuronx's own DLC already ships torchao-neuron (the fork
+              # with the trn3-gated `neuron::` ops) and transformers; installing public PyPI
+              # torchao here would shadow that fork and change what this example measures.
+              pip list 2>/dev/null | grep -iE '^(torch|torch-neuronx|torchao|torchao-neuron|transformers) '
+              torchrun --nproc_per_node=4 /opt/fsdp2/fsdp2_precision.py --steps 5 --result-file /work/fsdp2-result.json
+              python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json
+              python3 /opt/fsdp2/merge_results.py /work/fsdp2-result.json /work/matmul-result.json /work/result.json
+              python3 /opt/fsdp2/result_line.py /work/result.json /opt/fsdp2
+          resources:
+            limits:
+              aws.amazon.com/neuron: 1
+          volumeMounts:
+            - name: scripts
+              mountPath: /opt/fsdp2
+            - name: work
+              mountPath: /work
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: scripts
+          configMap:
+            name: fsdp2-precision-scripts
+        - name: work
+          emptyDir:
+            sizeLimit: 20Gi
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Gi
