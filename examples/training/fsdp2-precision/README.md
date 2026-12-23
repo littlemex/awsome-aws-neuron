@@ -210,6 +210,32 @@ own Python-level dtype check (`torch_neuronx/utils.py`'s `is_float8_e4m3fn_suppo
 `torch_neuronx/python_ops/scaled_mm.py`'s decomposition) rejects the dtype before any op reaches
 that stage, in both cases.
 
+**The one escape hatch the rejection message itself implies also does not reach a real fp8
+matmul, for a different reason.** `probe_scaled_mm()` above and the SDK 2.34.0 release notes both
+show `torch._scaled_mm(float8_e5m2, ...)` -- unlike `float8_e4m3fn` -- reaches a real forward on
+this chip. So `probe_fsdp2_vs_no_fsdp2()` also builds a `Float8LinearConfig` whose
+`cast_config_input`/`cast_config_weight`/`cast_config_grad_output` *all* target
+`torch.float8_e5m2` explicitly (still `DYNAMIC`/`TENSORWISE`), and runs one real training step of
+the same genuinely-converted `nn.Sequential` model with it: without FSDP2, without FSDP2 with
+`TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` (CPU fallback blocked), and with FSDP2. All
+three *ran* -- no exception, real nonzero `grad_norm`, real weight movement -- and
+`TorchDispatchMode` shows the genuine dynamic-scaling ops (`abs`/`max`/`clamp`/`reciprocal`/
+`mul`/`_to_copy`) executing for real, identically to the `float8_e4m3fn` case above. But a direct
+check of every `aten.mm`/`addmm`/`linear` call's actual argument dtype (not just the fp8-hint-
+filtered capture, which recorded zero matches here because `aten.mm.default`'s name does not
+contain "scaled_mm"/"fp8"/"mx") shows the real matmul itself runs on plain `torch.bfloat16`
+operands, never on the `float8_e5m2`-cast tensors the scaling ops just produced. **Even with every
+`CastConfig` forced to `float8_e5m2`, `torchao`'s `Float8Linear` computes real quantization
+statistics but still performs the actual multiply in bf16 on this chip -- the "ran" result is not
+evidence of an fp8 matmul.** (The profiled NEFF for this case's instruction-level check also shows
+`matmul_instruction_count: 0` -- consistent with this: the single NEFF the capture-plan heuristic
+picked as "newest" was not the one containing the `mm`, most likely an optimizer-step NEFF with no
+matmul of its own; the direct dispatch-level dtype check above is the one unambiguous answer, not
+the instruction-level count for this specific case.) This closes the last variant the error
+message's own wording suggested might work: no scale configuration -- `float8_e4m3fn` under any
+granularity, or `float8_e5m2` under the full-config override -- gets a real fp8 matmul dispatched
+by `torchao.float8.Float8Linear` on this chip today.
+
 ## Known limits
 
 - This is a smoke test of each precision path, not a benchmark: 5 steps of a tiny (4-layer, 256-hidden) model is enough to tell whether a mode runs and moves its weights, not to compare throughput at a useful scale.
@@ -217,7 +243,10 @@ that stage, in both cases.
   (`is_float8_e4m3fn_supported()` returns `False` on trn1/trn2), not the `is_trn3()` gate and not
   a scale-configuration choice -- see "Does a different scale configuration let `float8` training
   run?" above; every configuration this example tried (`rowwise`, `rowwise_with_gw_hp`, explicit
-  `float32` tensorwise/rowwise scales, with and without FSDP2) hits the identical rejection.
+  `float32` tensorwise/rowwise scales, an all-`float8_e5m2` `CastConfig` override, with and
+  without FSDP2, and with the CPU-fallback mechanism blocked) either hits the identical rejection
+  or (the `float8_e5m2` override) runs without raising but never actually dispatches the real
+  multiply in fp8 -- see above for the direct per-op dtype check that shows this.
 - `mxfp8-neuron`'s failure is the `is_trn3()` gate as wired into `torchao-neuron`'s op
   registration; a different SDK or `torchao-neuron` build could move exactly where the error is
   raised without changing the conclusion (no `neuron::` op is registered below `trn3`).
@@ -239,4 +268,5 @@ that stage, in both cases.
 | Date | Neuron SDK | Instance | Orchestrator | Container | Result | Verified in |
 |---|---|---|---|---|---|---|
 | 2026-12-24 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block, LNC2 (4 ranks; confirmed with `neuron-ls` and `$NEURON_LOGICAL_NC_CONFIG`, both `2` -- trn2.3xlarge's 8 physical NeuronCores pair up into 4 logical ones under the default LNC2, not LNC1, which would give 8) | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | `bf16`/`fp32-master` ran; `float8`/`mxfp8`/`mxfp8-neuron` each raised as described above; NKI check ran `float8_e4m3`/`float8_e5m2` with instruction-level `src1_dtype`/`src2_dtype` of `fp8e4`/`fp8e5`, `float8_e4m3fn` rejected pre-compile | commit `86bef05` |
-| 2026-12-24 | 2.34.0 | same node/instance as above (re-confirmed LNC2 via `neuron-ls`) | Amazon EKS 1.36 | same image as above | `scale_config_probe.py` follow-up: `rowwise`/`rowwise_with_gw_hp` recipes and explicit `float32` tensorwise/rowwise `torch._scaled_mm` scales all hit the identical rejection as the default config; the FSDP2-wrapped and no-FSDP2 cases of the same model+config raise the identical `NotImplementedError` (FSDP2 is not the cause); `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` changes nothing (no CPU fallback was involved) | this commit |
+| 2026-12-24 | 2.34.0 | same node/instance as above (re-confirmed LNC2 via `neuron-ls`) | Amazon EKS 1.36 | same image as above | `scale_config_probe.py` follow-up: `rowwise`/`rowwise_with_gw_hp` recipes and explicit `float32` tensorwise/rowwise `torch._scaled_mm` scales all hit the identical rejection as the default config; the FSDP2-wrapped and no-FSDP2 cases of the same model+config raise the identical `NotImplementedError` (FSDP2 is not the cause); `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` changes nothing (no CPU fallback was involved) | commit `d20e361` |
+| 2026-12-24 | 2.34.0 | same node/instance as above, no new nodegroup -- a same-day Spot-capacity attempt (`trn2.3xlarge`, SPOT, the cluster's two existing AZs, the only ones AWS's own `get-spot-placement-scores` scored for this instance type) hit `UnfulfillableCapacity` 17 times over 33 minutes across both AZs and was deleted (confirmed gone, zero instances ever billed) | Amazon EKS 1.36 | same image as above | `scale_config_probe.py`'s `probe_fsdp2_vs_no_fsdp2()` extended: a `Float8LinearConfig` whose `cast_config_input`/`cast_config_weight`/`cast_config_grad_output` all target `torch.float8_e5m2` (the one dtype `probe_scaled_mm()` shows `torch._scaled_mm` accepts a forward call for) runs without raising, without FSDP2, with FSDP2, and with the CPU-fallback mechanism blocked -- but a direct per-op dtype check of every `aten.mm`/`addmm`/`linear` call shows the actual multiply runs on plain `torch.bfloat16` operands, never on the `float8_e5m2`-cast tensors the real scaling ops produced: this configuration still never dispatches a real fp8 matmul | this commit |

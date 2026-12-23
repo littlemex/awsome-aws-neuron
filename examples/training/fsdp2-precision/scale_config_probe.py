@@ -43,6 +43,15 @@ and the *same* default config once without FSDP2 and once with it, to find out w
 `log_lnc_and_env()` also records `neuron-ls` and `$NEURON_LOGICAL_NC_CONFIG` directly, instead of
 trusting a remembered "LNC1 vs LNC2" claim.
 
+A later follow-up added to `probe_fsdp2_vs_no_fsdp2()` itself: `probe_scaled_mm()` above and the
+SDK 2.34.0 release notes both show `torch._scaled_mm(float8_e5m2, ...)` reaches a real forward on
+this chip (unlike `float8_e4m3fn`, rejected under every scale granularity). That function now
+also builds a `Float8LinearConfig` whose `cast_config_input`/`cast_config_weight`/
+`cast_config_grad_output` all target `torch.float8_e5m2` explicitly, and runs one real training
+step of the genuinely-converted `nn.Sequential` model with it: without FSDP2, without FSDP2 with
+the CPU-fallback mechanism blocked, and with FSDP2 -- see that function's own docstring for the
+full detail and why all cases must share one `torch.distributed` process group.
+
 If any of the first three makes a real float8 matmul execute, phase 2 (`--capture-only`, same split as
 `nki_fp8_matmul_check.py` and for the same reason: the process that runs the matmul holds every
 NeuronCore until it exits) profiles that one step and reads its `Instruction` table for the
@@ -68,7 +77,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nki_fp8_matmul_check import newest_neffs, profile_matmul_instruction_dtype  # noqa: E402
 
 MODE_TAG = "scale-config-probe"
-_FP8_OP_HINTS = ("scaled_mm", "_scaled_grouped_mm", "fp8", "mx_fp8", "mxfp8")
+_FP8_OP_HINTS = ("scaled_mm", "_scaled_grouped_mm", "fp8", "mx_fp8", "mxfp8",
+                  # Also capture the real matmul ops themselves, not just fp8/scaled_mm-named
+                  # ones -- a real run showed a case can run `abs`/`max`/`clamp`/`reciprocal`/
+                  # `mul` (real quantization) and then still multiply on `aten.mm.default` with
+                  # plain bf16 operands, never on the fp8-cast tensors those ops just produced.
+                  # Without these, that case's capture would be empty and look like "no evidence
+                  # either way" instead of the direct proof that it is.
+                  "mm.default", "addmm", ".linear.default")
 
 
 def log(msg: str) -> None:
@@ -106,7 +122,7 @@ class _Fp8OpCaptureDetailed:
                 name = str(func)
                 if len(outer.all_ops) < 200:
                     outer.all_ops.append(name)
-                if any(h in name.lower() for h in _FP8_OP_HINTS) and len(outer.calls) < 12:
+                if any(h in name.lower() for h in _FP8_OP_HINTS) and len(outer.calls) < 40:
                     flat = []
                     for x in args:
                         if isinstance(x, torch.Tensor):
@@ -291,23 +307,47 @@ def probe_cpu_fallback_check(neff_dir: str = None) -> dict:
     return {"default_fallback_allowed": one_run(False), "fallback_blocked": one_run(True)}
 
 
-def probe_fsdp2_vs_no_fsdp2() -> dict:
-    """The same tiny model, the same default (`tensorwise`) `Float8LinearConfig`, run once
-    *without* FSDP2 and once *with* FSDP2's `fully_shard` -- isolating whether `float8`
-    training's `NotImplementedError` in `fsdp2_precision.py` needs FSDP2's wrapping to
-    reproduce, or happens regardless of it. Both cases run under `_Fp8OpCaptureDetailed` so a
-    case that raises still has the exact dtype/shape/device of the `_scaled_mm` (or related fp8
-    op) call it raised on -- e.g. whether FSDP2's `DTensor`-wrapped scale is no longer the plain
-    0-d/`(M,1)` tensor the no-FSDP2 case uses. A single real `torch.distributed` process group of
-    world size 1 is created for `fully_shard`'s `DeviceMesh` -- this does not need `torchrun`;
-    `fsdp2_precision.py`'s own FSDP2 run uses world size 4 for the same reason."""
+def probe_fsdp2_vs_no_fsdp2(neff_dir: str = None) -> dict:
+    """The same tiny model (`nn.Sequential` of two real `nn.Linear(64, 64)` -- genuinely has
+    child modules for `convert_to_float8_training` to replace, unlike a bare `nn.Linear`), run
+    once *without* FSDP2 and once *with* FSDP2's `fully_shard`, under the default (`tensorwise`,
+    nominally e4m3) `Float8LinearConfig` -- isolating whether `float8` training's
+    `NotImplementedError` in `fsdp2_precision.py` needs FSDP2's wrapping to reproduce, or happens
+    regardless of it. Both cases run under `_Fp8OpCaptureDetailed` so a case that raises still
+    has the exact dtype/shape/device of the `_scaled_mm` (or related fp8 op) call it raised on.
+
+    Also tries the one remaining escape hatch main asked about after the above was settled: the
+    SDK 2.34.0 release notes and this script's own `probe_scaled_mm()` both show
+    `torch._scaled_mm` accepts a real forward call for `float8_e5m2` operands with `float32`
+    scales on this chip (unlike `float8_e4m3fn`, rejected under every scale granularity tried).
+    `make_e5m2_full_config()` builds a `Float8LinearConfig` whose `cast_config_input`/
+    `cast_config_weight`/`cast_config_grad_output` *all* target `torch.float8_e5m2` (still
+    `DYNAMIC`/`TENSORWISE`, torchao's defaults for everything except `target_dtype`) -- not just
+    the default recipe's nominal e4m3, which `probe_torchao_dtype_translation()` already confirms
+    resolves to literal `torch.float8_e4m3fn`. Three more cases use this config: no FSDP2, no
+    FSDP2 with `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` (does blocking the
+    CPU-fallback mechanism change anything for this config specifically), and with FSDP2. Each
+    records whether `_scaled_mm` was actually dispatched with `float8_e5m2`-dtyped tensors
+    (`_Fp8OpCaptureDetailed.calls`, not just "did not raise"), and -- if `neff_dir` is given and
+    the case ran -- the newest NEFF it compiled, for phase 2 to check the compiled MATMUL
+    instruction's own `src1_dtype`/`src2_dtype` (expecting `fp8e5` if this genuinely reaches the
+    Tensor Engine in float8).
+
+    A single real `torch.distributed` process group of world size 1 is created once, up front,
+    for all five cases to share one `fully_shard`-capable `DeviceMesh` -- this does not need
+    `torchrun`; `fsdp2_precision.py`'s own FSDP2 run uses world size 4 for the same reason. All
+    five cases must run inside this one process group: `torch_neuronx`'s distributed backend
+    asserts the Neuron runtime is not yet initialized when `dist.init_process_group` runs, so a
+    second `init_process_group`/`destroy_process_group` pair after device tensors already
+    initialized the runtime would hit that assertion again -- this function (unlike an earlier,
+    narrower version) never destroys and re-creates the group between cases."""
     import torch
     import torch.distributed as dist
     import torch.nn as nn
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
     from torchao.float8 import convert_to_float8_training
-    from torchao.float8.config import Float8LinearConfig
+    from torchao.float8.config import CastConfig, Float8LinearConfig, ScalingGranularity, ScalingType
 
     dev = torch.device("neuron")
     os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
@@ -316,14 +356,27 @@ def probe_fsdp2_vs_no_fsdp2() -> dict:
     dist.init_process_group(backend=backend, rank=0, world_size=1)
     mesh = init_device_mesh("neuron", (1,))
 
-    def one_case(use_fsdp2: bool) -> dict:
-        entry = {"use_fsdp2": use_fsdp2, "ran": False}
+    def make_default_config():
+        return Float8LinearConfig()
+
+    def make_e5m2_full_config():
+        cc = CastConfig(scaling_type=ScalingType.DYNAMIC, scaling_granularity=ScalingGranularity.TENSORWISE,
+                         target_dtype=torch.float8_e5m2)
+        return Float8LinearConfig(cast_config_input=cc, cast_config_weight=cc, cast_config_grad_output=cc)
+
+    def one_case(use_fsdp2: bool, config_builder, block_fallback: bool = False) -> dict:
+        prior = os.environ.get("TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS")
+        if block_fallback:
+            os.environ["TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS"] = "1"
+        else:
+            os.environ.pop("TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS", None)
+        entry = {"use_fsdp2": use_fsdp2, "block_fallback": block_fallback, "ran": False, "neff_path": None}
         cap = _Fp8OpCaptureDetailed()
         try:
             torch.manual_seed(0)
             layers = [nn.Linear(64, 64, bias=False) for _ in range(2)]
             model = nn.Sequential(*layers).to(dev, torch.bfloat16)
-            convert_to_float8_training(model, config=Float8LinearConfig())  # identical config in both cases
+            convert_to_float8_training(model, config=config_builder())
             if use_fsdp2:
                 mp = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32)
                 for layer in layers:
@@ -334,12 +387,23 @@ def probe_fsdp2_vs_no_fsdp2() -> dict:
             entry["param_type"] = type(p0).__name__  # DTensor under FSDP2, plain Tensor otherwise
             opt = torch.optim.AdamW(model.parameters(), lr=1e-5)
             x = torch.randn(8, 64, device=dev, dtype=torch.bfloat16)
-            with cap:
-                out = model(x)
-                loss = out.sum()
-                loss.backward()
-            gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
+
+            def one_step():
+                with cap:
+                    out = model(x)
+                    loss = out.sum()
+                    loss.backward()
+                gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
+                opt.zero_grad(set_to_none=True)
+                return gn
+
+            one_step()  # warmup; discarded (its fp8_op_calls still land in cap, that is fine)
+            neffs_before = newest_neffs(neff_dir) if neff_dir else set()
+            gn = one_step()
+            if neff_dir:
+                new_neffs = newest_neffs(neff_dir) - neffs_before
+                entry["neff_path"] = max(new_neffs, key=os.path.getmtime) if new_neffs else None
             entry["ran"] = True
             entry["grad_norm"] = float(gn)
         except Exception as e:  # noqa: BLE001
@@ -351,11 +415,22 @@ def probe_fsdp2_vs_no_fsdp2() -> dict:
             entry["error_frame"] = neuron_frames[-1].strip() if neuron_frames else ""
         entry["fp8_op_calls"] = cap.calls
         entry["all_ops"] = _summarize_ops(cap.all_ops)
-        log(f"fsdp2={use_fsdp2}: ran={entry['ran']} "
-            f"error={entry.get('error_type')} fp8_op_calls={cap.calls}")
+        if prior is None:
+            os.environ.pop("TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS", None)
+        else:
+            os.environ["TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS"] = prior
+        log(f"fsdp2={use_fsdp2} block_fallback={block_fallback} config={config_builder.__name__}: "
+            f"ran={entry['ran']} error={entry.get('error_type')} neff_path={entry['neff_path']} "
+            f"fp8_op_call_dtypes={[[a['dtype'] for a in c['args']] for c in cap.calls]}")
         return entry
 
-    out = {"no_fsdp2": one_case(False), "with_fsdp2": one_case(True)}
+    out = {
+        "no_fsdp2": one_case(False, make_default_config),
+        "with_fsdp2": one_case(True, make_default_config),
+        "no_fsdp2_e5m2_full": one_case(False, make_e5m2_full_config),
+        "no_fsdp2_e5m2_full_fallback_blocked": one_case(False, make_e5m2_full_config, block_fallback=True),
+        "with_fsdp2_e5m2_full": one_case(True, make_e5m2_full_config),
+    }
     dist.destroy_process_group()
     return out
 
@@ -590,7 +665,7 @@ def run_probe_phase1(a) -> None:
     # backend asserts the Neuron runtime is NOT YET initialized when dist.init_process_group
     # runs (a real run hit "AssertionError: Neuron runtime should not be initialized before the
     # init_process_group" when this ran after other probes had already created device tensors).
-    fsdp2_vs_no_fsdp2 = probe_fsdp2_vs_no_fsdp2()
+    fsdp2_vs_no_fsdp2 = probe_fsdp2_vs_no_fsdp2(neff_dir=neff_dir)
     op_level_evidence = probe_float8_linear_op_level_evidence()
     cpu_fallback_check = probe_cpu_fallback_check(neff_dir=neff_dir)
     scaled_mm_fwd = probe_scaled_mm()
@@ -600,19 +675,29 @@ def run_probe_phase1(a) -> None:
     # already-compiled NEFF and producing no new file for a later re-run to find.
     float8_linear = probe_float8_linear_training(neff_dir=neff_dir)
 
-    # Pick exactly one config's NEFF to send to phase 2. Priority: (1) the fallback-BLOCKED run
-    # from probe_cpu_fallback_check, if it ran -- that is the strongest possible evidence (it
-    # succeeded even with torch-neuronx's CPU-fallback-for-unimplemented-ops mechanism forced
-    # off, so a MATMUL instruction found there cannot be a CPU-fallback artifact); (2) otherwise
-    # the default (fallback-allowed) run from the same check, to see whether the instruction
-    # table is empty/CPU-only for the run that originally looked like a success; (3) otherwise
-    # any Float8LinearConfig recipe that ran; (4) otherwise the raw torch._scaled_mm probe.
+    # Pick exactly one config's NEFF to send to phase 2. Priority: (1) the all-e5m2
+    # `Float8LinearConfig` case from `probe_fsdp2_vs_no_fsdp2` -- no FSDP2 first, then with
+    # FSDP2, then the fallback-blocked no-FSDP2 variant -- since this is the one scale
+    # configuration this round's own `probe_scaled_mm()` and the SDK 2.34.0 release notes
+    # together suggest might actually reach the Tensor Engine in float8 on this chip, and the
+    # question main asked this round to settle; (2) the fallback-BLOCKED run from
+    # `probe_cpu_fallback_check`, if it ran -- strong evidence on its own (it succeeded even
+    # with torch-neuronx's CPU-fallback-for-unimplemented-ops mechanism forced off, so a MATMUL
+    # instruction found there cannot be a CPU-fallback artifact); (3) otherwise the default
+    # (fallback-allowed) run from the same check, to see whether the instruction table is
+    # empty/CPU-only for the run that originally looked like a success; (4) otherwise any
+    # Float8LinearConfig recipe that ran; (5) otherwise the raw torch._scaled_mm probe.
     capture_config = None
     neff_path = None
-    if cpu_fallback_check["fallback_blocked"].get("ran"):
+    for key in ("no_fsdp2_e5m2_full", "with_fsdp2_e5m2_full", "no_fsdp2_e5m2_full_fallback_blocked"):
+        if fsdp2_vs_no_fsdp2[key].get("ran"):
+            capture_config = ("fsdp2_vs_no_fsdp2", key)
+            neff_path = fsdp2_vs_no_fsdp2[key].get("neff_path")
+            break
+    if capture_config is None and cpu_fallback_check["fallback_blocked"].get("ran"):
         capture_config = ("cpu_fallback_check", "fallback_blocked")
         neff_path = cpu_fallback_check["fallback_blocked"].get("neff_path")
-    elif cpu_fallback_check["default_fallback_allowed"].get("ran"):
+    elif capture_config is None and cpu_fallback_check["default_fallback_allowed"].get("ran"):
         capture_config = ("cpu_fallback_check", "default_fallback_allowed")
         neff_path = cpu_fallback_check["default_fallback_allowed"].get("neff_path")
     if capture_config is None:
@@ -650,7 +735,8 @@ def run_probe_phase1(a) -> None:
         "probe_scaled_mm": scaled_mm_fwd,
         "probe_scaled_mm_backward": scaled_mm_bwd,
         "probe_float8_linear_training": float8_linear,
-        "any_fp8_matmul_ran": any(r.get("ran") for r in scaled_mm_fwd) or any(r.get("ran") for r in float8_linear),
+        "any_fp8_matmul_ran": any(r.get("ran") for r in scaled_mm_fwd) or any(r.get("ran") for r in float8_linear)
+        or any(v.get("ran") for v in fsdp2_vs_no_fsdp2.values()),
         "capture_config": capture_config,
         "instruction_level_evidence": None,  # phase 2 (--capture-only) fills this in if captured
     }
