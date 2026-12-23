@@ -161,11 +161,17 @@ def run_matmul(float8_dtype_name: str, m: int, k: int, n: int):
     lhs = (rng.standard_normal((k, m), dtype=np.float32) * 0.5)
     rhs = (rng.standard_normal((k, n), dtype=np.float32) * 0.5)
 
-    t0 = time.time()
     # nki.execute(kernel, *args): the documented entry point for running a @nki.jit kernel on
     # numpy inputs (nki-docs api-nki-tools.md) -- specializes it into a NEFF and executes it on
     # hardware, same effect as calling the decorated function directly but the written form this
-    # example's two authoring skills (neuron-nki-writing, neuron-nki-docs) both show.
+    # example's two authoring skills (neuron-nki-writing, neuron-nki-docs) both show. Called
+    # twice, discarding the first result: neuron-nki-profiling's own troubleshooting section
+    # says a profile of the 1st execution comes back empty/minimal ("Use --profile-nth-exec=2
+    # to skip warmup execution") -- confirmed on the real run (ingest reported success but wrote
+    # no Instruction.parquet at --profile-nth-exec=1). A 2nd execution of the same NEFF exists
+    # for profile_matmul_instruction_dtype's --profile-nth-exec=2 to select.
+    nki.execute(fp8_matmul_kernel, lhs, rhs)
+    t0 = time.time()
     out = np.asarray(nki.execute(fp8_matmul_kernel, lhs, rhs))
     seconds = time.time() - t0
 
@@ -203,8 +209,12 @@ def profile_matmul_instruction_dtype(neff_path: str, profile_dir: str, display_n
         return {"profiled": False,
                 "reason": f"{label} failed (returncode={p.returncode}): head={head!r} tail={tail!r}"}
 
+    # --profile-nth-exec=2, not 1: neuron-nki-profiling's troubleshooting section recommends it
+    # to "skip warmup execution" -- confirmed on the real run (exec=1 ingested with returncode 0
+    # but wrote no Instruction.parquet, i.e. "empty or minimal profile data", exactly what that
+    # section describes). run_matmul now executes the kernel twice so a 2nd execution exists.
     cap = run(["neuron-explorer", "capture", "-n", neff_path, "-s", ntff_path,
-               "--profile-nth-exec=1", "--enable-dge-notifs"])
+               "--profile-nth-exec=2", "--enable-dge-notifs"])
     if cap.returncode != 0:
         return cli_failure("neuron-explorer capture", cap)
     ntffs = sorted(glob.glob(os.path.join(profile_dir, "*.ntff")), key=os.path.getmtime)
