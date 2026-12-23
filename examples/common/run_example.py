@@ -75,6 +75,27 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# kubectl set env only knows these kinds; passing a manifest that also holds e.g. a Service makes
+# the whole call fail with "the object is not a pod or does not have a pod template", even though
+# that Service document would otherwise pass through untouched. Split those out first.
+POD_TEMPLATE_KINDS = {"cronjob", "daemonset", "deployment", "job", "pod", "replicaset", "replicationcontroller",
+                       "statefulset"}
+
+
+def set_env(manifest: str, name: str, value: str) -> str:
+    docs = [d for d in re.split(r"(?m)^---\s*$", manifest) if d.strip()]
+    kinds = [re.search(r"(?m)^kind:\s*(\S+)", d).group(1).lower() for d in docs]
+    targets = [i for i, k in enumerate(kinds) if k in POD_TEMPLATE_KINDS]
+    if not targets:
+        return manifest
+    patched = kubectl("set", "env", "--local", "-f", "-", f"{name}={value}", "-o", "yaml",
+                       input_text="\n---\n".join(docs[i] for i in targets))
+    patched_docs = [d for d in re.split(r"(?m)^---\s*$", patched) if d.strip()]
+    for i, d in zip(targets, patched_docs):
+        docs[i] = d
+    return "\n---\n".join(docs)
+
+
 def manifest_objects(manifest: str) -> list:
     # kubectl prints one JSON document per object of a multi-document manifest.
     text, objects, at = kubectl("create", "--dry-run=client", "-o", "json", "-f", "-", input_text=manifest), [], 0
@@ -167,8 +188,7 @@ def run() -> None:
         manifest = manifest.replace(name, os.environ[name])
     for name in a.pass_env:
         if os.environ.get(name):
-            manifest = kubectl("set", "env", "--local", "-f", "-", f"{name}={os.environ[name]}", "-o", "yaml",
-                               input_text=manifest)
+            manifest = set_env(manifest, name, os.environ[name])
     objects = [(o["kind"].lower(), o["metadata"]["name"]) for o in manifest_objects(manifest)]
     jobs = [n for k, n in objects if k == "job"]
     job = a.job or (jobs[0] if len(jobs) == 1 else None)
