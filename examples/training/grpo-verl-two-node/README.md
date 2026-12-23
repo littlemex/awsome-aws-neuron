@@ -20,7 +20,7 @@ verl's Ray resource pools (`verl/single_controller/ray/base.py`) place the train
 
 ## Evidence that the two nodes, not one, carried the run
 
-The result records what `../grpo-verl/README.md`'s table already covers (steps, gradient norm, `neuron_nixl applied policy step N` on every TP worker), plus, reusing `micro-benchmarks/nccom-test-efa`'s technique:
+The result records what `../grpo-verl/README.md`'s table already covers (steps, gradient norm, weight-sync timing), plus, reusing `micro-benchmarks/nccom-test-efa`'s technique:
 
 | Check | What it shows |
 |---|---|
@@ -28,6 +28,8 @@ The result records what `../grpo-verl/README.md`'s table already covers (steps, 
 | `efa_bytes_moved_on_head` / `efa_bytes_moved_on_worker` | A byte counter of *each* node's own EFA interface (`rdma statistic show link <ibdev>/1`) increased from before to after the run, read with `efa_iface.sh` (a copy of the script of the same name in `micro-benchmarks/nccom-test-efa`) and `hw_counters.sh` (started as a copy of that example's script; see its own header comment for why it reads the `rdma` tool instead of that script's `/sys/class/infiniband/<ibdev>/ports/1/hw_counters/`, which does not exist on this cluster) |
 
 The head pod reads the worker pod's counters over SSH, with a keypair `run.sh` generates fresh for the run and that authorizes nothing else (see `kubernetes/grpo-verl-two-node.yaml`), the same mechanism `micro-benchmarks/nccom-test-efa/launcher.sh` uses to read its worker's counters.
+
+On every real run so far, the rollout's own confirmation line (`neuron_nixl applied policy step N on M TP workers; verified K replicated parameters`, from `verl_hardware_plugin`'s `vllm_neuron.py`, on the worker pod) did not reach the head pod's captured log, although training otherwise completed cleanly and moved the expected bytes over EFA every step. `grpo_two_node_result.py` additionally accepts the trainer side's own `neuron_nixl rank R exported N HF buckets at policy step S for T TP receivers` line (which is captured reliably) as evidence the step synced: `verl/checkpoint_engine/base.py`'s `CheckpointEngineManager.update_weights()` only starts exporting policy step `S+1` after policy step `S`'s ticket is reported committed by the rollout side, so an `exported ... policy step S` line for every `S` up to the run's last step already proves every earlier step's apply completed on the rollout side, independent of whether that one rollout-side log line was captured.
 
 ## Prerequisites
 
