@@ -40,7 +40,14 @@ suite uses in CI, and not routed through `torchao`/`torch_neuronx` at all. Casti
 tile to the float8 dtype follows `nki.api.shared.md`'s "Type Casting" section: `nisa.tensor_copy`
 performs the cast through an implicit fp32 intermediate when `src`/`dst` dtypes differ --
 `NkiTensor` has no `.astype()` method (an earlier version of this script tried that and got
-`AttributeError: 'NkiTensor' object has no attribute 'astype'` on the real run).
+`AttributeError: 'NkiTensor' object has no attribute 'astype'` on the real run). `nc_matmul`'s
+real signature is `nc_matmul(dst, stationary, moving, ...)` -- it writes into `dst` in place
+and computes `dst = stationary.T @ moving`, it does not return the product; an earlier version
+called `nisa.nc_matmul(lhs, rhs)` (2 positional args) and got `TypeError: nc_matmul() missing 1
+required positional argument: 'moving'` on the real run, because that call bound `lhs` to `dst`
+and `rhs` to `stationary`, leaving `moving` unset. Fixed by declaring a PSUM `dst` tile and
+copying PSUM -> SBUF before the HBM store, matching `api-nki-isa-tensor.md`'s own
+`nc_matmul_accumulate_kernel` example exactly.
 
 With `--profile`, every dtype that runs is also profiled per `neuron-nki-profiling` +
 `neuron-nki-profile-querying` + `neuron-explorer-profile-schema`: `NEURON_RT_INSPECT_*` env vars
@@ -94,8 +101,19 @@ def run_matmul(float8_dtype_name: str, m: int, k: int, n: int, output_dir: str =
         rhs = nl.ndarray(rhs_fp32.shape, dtype=float8_dtype, buffer=nl.sbuf)
         nisa.tensor_copy(lhs, lhs_fp32)
         nisa.tensor_copy(rhs, rhs_fp32)
-        psum = nisa.nc_matmul(lhs, rhs)
-        nl.store(out, value=psum)
+        # nc_matmul's real signature (api-nki-isa-tensor.md) is
+        # nc_matmul(dst, stationary, moving, ...) -- it writes into dst in place and computes
+        # dst = stationary.T @ moving; it does not return the product. An earlier version of
+        # this script called nisa.nc_matmul(lhs, rhs) (only 2 positional args) and got
+        # "nc_matmul() missing 1 required positional argument: 'moving'" on the real run, because
+        # that call bound lhs to dst and rhs to stationary, leaving moving unset.
+        psum = nl.ndarray([m, n], dtype=nl.float32, buffer=nl.psum)
+        nisa.nc_matmul(psum, lhs, rhs)
+        # Copy PSUM -> SBUF before storing to HBM, matching NAD's own documented
+        # nc_matmul_accumulate_kernel example exactly (it never stores directly from PSUM).
+        out_sb = nl.ndarray([m, n], dtype=nl.float32, buffer=nl.sbuf)
+        nisa.tensor_copy(out_sb, psum)
+        nl.store(out, value=out_sb)
         return out
 
     rng = np.random.default_rng(0)
