@@ -59,7 +59,15 @@ def make_tensors(mem: str, device: int, shapes, fill: bool):
     tensors = []
     for _name, nbytes in shapes:
         t = torch.empty(nbytes, dtype=torch.uint8, device=dev)
-        t.fill_(VERIFY_PATTERN if fill else 0)
+        # Only tensors[0]'s first VERIFY_BYTES are ever read back by _verify(), so that is all
+        # that needs a known value -- see fanout_bench.py's make_buffer() for why filling a whole
+        # large flat uint8 tensor, not just the few bytes actually checked, is not just wasteful
+        # but can fail outright: neuronx-cc's compiled fill_() kernel needs on the order of 8x the
+        # tensor's own byte size as compiler working memory, which this repo's largest single
+        # tensor here (up to 1.2 GiB, per this file's docstring) stays under the 24 GB per-
+        # core-pair HBM ceiling for today, but filling only the checked prefix removes the
+        # scaling risk entirely instead of relying on staying under that ceiling by margin.
+        t[:min(nbytes, VERIFY_BYTES)].fill_(VERIFY_PATTERN if fill else 0)
         tensors.append(t)
     return tensors
 

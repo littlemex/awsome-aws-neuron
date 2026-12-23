@@ -59,7 +59,19 @@ def make_buffer(mem: str, device: int, nbytes: int, fill: bool):
     else:
         dev = torch.device("cpu")
         buf = torch.empty(nbytes, dtype=torch.uint8, device=dev)
-    buf.fill_(VERIFY_PATTERN if fill else 0)
+    # Only the first VERIFY_BYTES are ever read back by _verify()/the caller below, so only they
+    # need a known value -- buf.fill_(...) over the *whole* buffer looked harmless at 1GiB (just
+    # the noisy, already-documented "BIR verification failed / illegal reinterpretable shape"
+    # compile warning, since neuronx-cc falls back to a slower eager path for a flat uint8 tensor
+    # this large) but at 4GiB it is fatal, not noisy: the compiler's own static check reported
+    # needing 32GB of input+output for that one fill_() op against a 24GB-per-core-pair HBM bank
+    # (NeuronHloVerifier: "Size of total input and output tensors exceeds HBM limit of
+    # Trainium2... Needed 34,359,738,368 bytes (32 GB) vs. available 25,769,803,776 bytes (24
+    # GB)"), independent of anything else resident -- i.e. this was never a race or a resource
+    # leak, it is this op's own cost scaling with the full buffer instead of the few bytes this
+    # benchmark actually checks. Slicing the fill to VERIFY_BYTES keeps that op's cost constant
+    # regardless of nbytes and is what let a 4GiB buffer compile and run at all.
+    buf[:VERIFY_BYTES].fill_(VERIFY_PATTERN if fill else 0)
     return buf
 
 
@@ -117,12 +129,13 @@ def target_worker(device, port, size_bytes, reps, mem, backend, result_q):
     # left createXferReq unable to find a backend for some devices or hung the whole worker inside
     # nixl_cu12's own import (the shape of failure the coordinator's "import nixl_cu12 and
     # torch_neuronx in the same process can hang" note describes) -- this ordering, the start
-    # delay in run_phase(), the deadline on every wait below (so one worker's failure cannot block
-    # the others at the barrier, or this process's own caller, forever) and main()'s per-phase
-    # retry are what made every concurrency level in README.md's table reproduce (see "Known
-    # limits": not every single run is clean, but main() retries a failed phase before giving up).
+    # delay in run_phase(), and the deadline on every wait below (so one worker's failure cannot
+    # block the others at the barrier, or this process's own caller, forever) are what made every
+    # concurrency level in README.md's table reproduce. 90s matches initiator_worker's own budget
+    # for its up-to-3 connect-and-prime rounds (see its comment): this process just needs to
+    # still be here, waiting, whenever the initiator's side finally gets through.
     try:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 90
         buf = make_buffer(mem, device, size_bytes, fill=True)
         agent = make_agent("target", mem, backend, device, port)
         reg_descs, raw = register(agent, mem, buf, backend)
@@ -133,12 +146,27 @@ def target_worker(device, port, size_bytes, reps, mem, backend, result_q):
             xfer_descs = agent.get_xfer_descs([(addr, size, 0)], "VRAM")
         else:
             xfer_descs = agent.get_xfer_descs([buf])
-        agent.send_notif(peer, agent.get_serialized_descs(xfer_descs))
+        serialized = agent.get_serialized_descs(xfer_descs)
         expected = reps + 1  # the initiator's one untimed priming transfer, plus reps real ones
         done = 0
+        next_send = 0.0
         while done < expected:
             if time.monotonic() > deadline:
                 raise TimeoutError(f"timed out waiting for {expected} completions, saw {done}")
+            # Resend this descriptor notif every 2s instead of once: it is a fire-and-forget
+            # message, and initiator_worker's connect() can retry its own side of the handshake
+            # up to 3 times (see its comment on NIXL_ERR_NOT_FOUND) -- but that retry only helps
+            # if a *fresh* notif is still coming. The very first send can be lost to the same
+            # class of race the retries there exist for (observed: this side's own
+            # check_remote_metadata(peer) turning true, confirming the connection, with the one
+            # notif it sent immediately after never once reaching the initiator across all 3 of
+            # its reconnect rounds) and target_worker had nothing left to resend, since it only
+            # ever sent once. Resending here is free -- the initiator only reads box[0], so
+            # duplicates are harmless -- and it is what actually fixed the k=4 case where this
+            # looked, from a safe distance, like an initiator-side connection problem.
+            if time.monotonic() >= next_send:
+                agent.send_notif(peer, serialized)
+                next_send = time.monotonic() + 2.0
             notifs = agent.get_new_notifs()
             done += len(notifs.get(peer, []))
             time.sleep(0.01)
@@ -150,13 +178,17 @@ def target_worker(device, port, size_bytes, reps, mem, backend, result_q):
 
 def initiator_worker(device, target_host, port, size_bytes, reps, mem, backend, verify, barrier, result_q):
     try:
-        deadline = time.monotonic() + 60
+        # 90s total, spent as up to 3 independent connect-and-prime rounds (see below) of up to
+        # 20s each plus the timed reps loop: generous enough that a single stuck round cannot, by
+        # itself, consume the whole budget and leave no time for the rounds after it (that
+        # happened with a single flat 60s deadline shared by every wait_until call below).
+        deadline = time.monotonic() + 90
         buf = make_buffer(mem, device, size_bytes, fill=False)  # torch_neuronx before nixl_cu12
         agent = make_agent("initiator", mem, backend, device, port)
         reg_descs, raw = register(agent, mem, buf, backend)
         peer = f"target{device}"  # this device's counterpart agent name, see make_agent()
 
-        def connect():
+        def connect(round_deadline):
             # The target pod's listener for this phase's port may not be bound yet when this
             # process reaches here: run_phase()'s start stagger only orders devices *within* one
             # pod, there is no barrier between the two pods at phase start, and Neuron/LIBFABRIC
@@ -170,7 +202,7 @@ def initiator_worker(device, target_host, port, size_bytes, reps, mem, backend, 
             # transitions reliable instead of occasionally dying here.
             next_attempt = 0.0
             while not agent.check_remote_metadata(peer):
-                if time.monotonic() > deadline:
+                if time.monotonic() > round_deadline:
                     raise TimeoutError(f"timed out connecting to {peer}")
                 if time.monotonic() >= next_attempt:
                     agent.fetch_remote_metadata(peer, target_host, port)
@@ -184,10 +216,10 @@ def initiator_worker(device, target_host, port, size_bytes, reps, mem, backend, 
                     box.append(agent.deserialize_descs(payload))
                 return box
 
-            wait_until(deadline, "target's descriptor notif", got_target_descs)
+            wait_until(round_deadline, "target's descriptor notif", got_target_descs)
             return box[0]
 
-        def prime(target_descs, prime_descs):
+        def prime(target_descs, prime_descs, round_deadline):
             # One untimed transfer before the timed reps below, to flush out
             # NIXL_ERR_NOT_FOUND ("no potential backend found" in createXferReq) before it can
             # land inside a timed rep. target_worker expects exactly reps + 1 completions to match
@@ -196,7 +228,7 @@ def initiator_worker(device, target_host, port, size_bytes, reps, mem, backend, 
             handle = agent.initialize_xfer("READ", prime_descs, target_descs, peer, f"d{device}prime".encode())
             if agent.transfer(handle) == "ERR":
                 raise RuntimeError("priming transfer post failed")
-            prime_deadline = min(deadline, time.monotonic() + 10)
+            prime_deadline = min(round_deadline, time.monotonic() + 10)
             while True:
                 state = agent.check_xfer_state(handle)
                 if state == "DONE":
@@ -208,49 +240,52 @@ def initiator_worker(device, target_host, port, size_bytes, reps, mem, backend, 
             agent.release_xfer_handle(handle)
 
         # This single-device NIXL_ERR_NOT_FOUND was NIXL-MATRIX.md/README.md's biggest open
-        # question, and had two different causes depending on concurrency level, found by reading
-        # which side's log showed it and what it said: (1) at k=2 and above, every target-side
-        # worker used to register its nixl agent under the literal name "target" and every
-        # initiator-side worker under "initiator", so two or more *different OS processes on the
-        # same pod* were always simultaneously claiming the identical agent name -- fixed by
-        # make_agent()'s f"{role}{device}" name, and that alone made k=1..8 clean with zero
-        # retries. (2) a much rarer residual case survives at k=16 on 1-2 of 16 devices, where the
-        # error never appears on the target side's own log at all (grep confirms this), meaning
-        # it is this device's own local LIBFABRIC endpoint setup, not anything the target or the
-        # network needs to agree on -- consistent with EFA driver contention from 16 concurrent
-        # endpoint creations on one node. Measured: once this happens, retrying the exact same
-        # createXferReq call does not clear it even after 10s (20 attempts/0.5s) -- it is not a
-        # one-time warm-up a plain retry outruns. What does clear it, inside the same per-worker
-        # deadline and without the target needing to do anything different (target is just
-        # waiting on notifs by name, oblivious to how many times this side reconnects): drop this
-        # device's remote-agent record with remove_remote_agent() and redo connect() + a fresh
-        # priming attempt, up to 3 rounds total.
+        # question, and had several different causes found by reading which side's log showed it
+        # and what it said: (1) at k=2 and above, every target-side worker used to register its
+        # nixl agent under the literal name "target" and every initiator-side worker under
+        # "initiator", so two or more *different OS processes on the same pod* were always
+        # simultaneously claiming the identical agent name -- fixed by make_agent()'s
+        # f"{role}{device}" name, and that alone made most of k=1..8 clean with zero retries.
+        # (2) a rarer residual case at k=16 on 1-2 of 16 devices, where the error never appears on
+        # the target side's own log at all, consistent with this device's own local LIBFABRIC
+        # endpoint setup under EFA driver contention from 16 concurrent endpoint creations on one
+        # node, not anything the target needs to agree on. (3) rarer still, one connect() round's
+        # descriptor-notif wait itself stalling (observed once, cause unconfirmed; one candidate
+        # is CPU contention from the concurrent neuronx-cc recompilation these large buffers
+        # intermittently trigger, see "Known limits" / the BIR verification warning). None of
+        # these three needs the target to do anything different -- target is just waiting on
+        # notifs by name, oblivious to how many times or how this side reconnects -- so the fix
+        # for all three is the same: drop this device's remote-agent record with
+        # remove_remote_agent() and redo connect() + a fresh priming attempt, up to 3 independent
+        # rounds, *each with its own bounded time budget* so one stuck round cannot use up the
+        # budget the next round needed.
         last_err = None
         target_descs = None
         for round_idx in range(3):
+            round_deadline = min(deadline, time.monotonic() + 20)
             try:
                 if round_idx > 0:
                     try:
                         agent.remove_remote_agent(peer)
                     except Exception:  # noqa: BLE001 -- best-effort teardown before retrying
                         pass
-                target_descs = connect()
+                target_descs = connect(round_deadline)
                 prime_descs = agent.get_xfer_descs([(raw[0], raw[1], 0)], "VRAM") if mem == "neuron" \
                     else agent.get_xfer_descs([buf])
                 for attempt in range(10):
                     try:
-                        prime(target_descs, prime_descs)
+                        prime(target_descs, prime_descs, round_deadline)
                         last_err = None
                         break
                     except Exception as e:  # noqa: BLE001 -- retry inside this connection first
                         last_err = e
+                        if time.monotonic() > round_deadline:
+                            break
                         time.sleep(0.3)
                 if last_err is None:
                     break
             except Exception as e:  # noqa: BLE001 -- connect() itself failed this round
                 last_err = e
-            if last_err is not None and time.monotonic() > deadline:
-                break
         if last_err is not None:
             raise RuntimeError(f"priming transfer never succeeded after 3 reconnect rounds: {last_err}")
 
@@ -262,7 +297,13 @@ def initiator_worker(device, target_host, port, size_bytes, reps, mem, backend, 
             else:
                 init_descs = agent.get_xfer_descs([buf])
             try:
-                barrier.wait(timeout=30)
+                # 60s, not 30s: at k=16, 16 processes competing for CPU on one pod can leave the
+                # slowest one more than 30s behind the fastest just reaching this line (observed:
+                # all 16 devices failing with BrokenBarrierError -- a timeout breaks the barrier
+                # for every party, not just the slow one, which is why a single slow device's
+                # delay showed up as all 16 devices reporting the same generic message instead of
+                # one device showing the real, slower cause).
+                barrier.wait(timeout=60)
             except threading.BrokenBarrierError:
                 raise RuntimeError("another device in this phase failed before reaching the barrier") from None
             t0 = time.perf_counter()
@@ -380,6 +421,15 @@ def main():
 
     results = []
     for phase_idx, (size_mib, devices_k) in enumerate(phases):
+        if phase_idx > 0:
+            # run_phase() already joins every one of the previous phase's processes before
+            # returning, but their exit does not mean the NeuronCore driver has reclaimed their
+            # HBM allocations yet: moving straight into the next phase's (possibly larger) buffer
+            # allocation hit "NRT_RESOURCE ... Failed to allocate resource" once, on the very
+            # first, single-device, zero-concurrency phase of a size step up (1024MiB -> 4096MiB),
+            # which is not something port/connection/barrier timing can explain. A couple of
+            # seconds between phases, not inside any of them, is what made that reproduce clean.
+            time.sleep(2.0)
         size_bytes = size_mib * 1024 * 1024
         k = len(devices_k)
         # Each phase gets its own port range (port_base + phase_idx * 100, spaced beyond the
