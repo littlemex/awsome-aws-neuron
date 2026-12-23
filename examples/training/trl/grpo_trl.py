@@ -111,13 +111,18 @@ def main() -> None:
     p.add_argument("--eval-max-new", type=int, default=256, help="generation length for the evaluation")
     p.add_argument("--eval-max-prompt-len", type=int, default=256,
                    help="padded prompt length for the evaluation, so every call compiles the same Neuron graph")
+    p.add_argument("--train-rows", type=int, default=8,
+                   help="rows of --data to train on, from the start; the smoke test's default of 8 keeps a single "
+                        "run under a minute, but a learning run (Issue #37) needs many distinct questions - a group "
+                        "of --group identical rows every step otherwise gives the same few answers over and over, "
+                        "which is not a GSM8K learning signal")
     p.add_argument("--push-url", default=os.environ.get("RL_PUSHGATEWAY_URL", ""))
     p.add_argument("--run", default=os.environ.get("RL_RUN", "grpo-trl"))
     p.add_argument("--result-file", default=os.environ.get("RL_RESULT_FILE", ""),
                    help="when set, the device, the per-step metrics and the pass checks are written there as JSON")
     a = p.parse_args()
 
-    df = pd.read_parquet(a.data).head(8)
+    df = pd.read_parquet(a.data).head(a.train_rows)
     # GRPOTrainer applies the tokenizer's chat template itself only when "prompt" is still a list of messages; a
     # pre-rendered string is used as is. Qwen3's template leaves thinking on unless enable_thinking=False is given
     # (that kwarg inserts an already-closed <think></think>), and a thinking response often runs out of

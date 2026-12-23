@@ -53,17 +53,19 @@ The result file ends with the example's checks, `device_is_neuron`, `all_steps_r
 | `--eval-n` | 100 | Rows of `--eval-data` to use, from the start |
 | `--eval-max-new` | 256 | Generation length for the evaluation |
 | `--eval-max-prompt-len` | 256 | Padded prompt length for the evaluation; every row pads (left) to this length and generates exactly `--eval-max-new` tokens, so Neuron compiles the generation graph once instead of once per distinct prompt length |
+| `--train-rows` | 8 | Rows of `--data` to train on, from the start. The smoke test's default of 8 keeps a single run under a minute, but with `--group` 4 that is only 2 distinct questions repeated every step - a learning run needs many more rows, or every group sees the same few questions over and over and the reward has no variance to learn from |
 | `--push-url` | `$RL_PUSHGATEWAY_URL` | Pushgateway base URL; when set, every logged step is pushed as `rl_*` gauges |
 | `--run` | `$RL_RUN` or `grpo-trl` | Value of the `run` label of the pushed metrics |
 | `--out` | `/tmp/trl-out` | Trainer output directory |
 | `--result-file` | `$RL_RESULT_FILE` | When set, the device, the per-step metrics, the evaluation (when `--eval-data` is set) and the checks are written there as JSON; the Job sets it |
 
-The Job wraps the smoke-test settings in `TRAIN_STEPS`, `LEARNING_RATE`, `MAX_COMPLETION_LEN`, `REWARD`, `EVAL_N` and
-`EVAL_MAX_NEW` environment variables (Issue #37), which `run.sh` passes through when set, so the same Job runs a
-learning run instead:
+The Job wraps the smoke-test settings in `TRAIN_STEPS`, `LEARNING_RATE`, `MAX_COMPLETION_LEN`, `REWARD`, `EVAL_N`,
+`EVAL_MAX_NEW` and `TRAIN_ROWS` environment variables (Issue #37), which `run.sh` passes through when set, so the
+same Job runs a learning run instead - `TRAIN_ROWS` has to be raised too, or every step trains on the same `--group`
+rows the smoke test uses:
 
 ```bash
-TRAIN_STEPS=200 LEARNING_RATE=3e-6 REWARD=gsm8k EVAL_N=100 ./run.sh
+TRAIN_STEPS=200 LEARNING_RATE=3e-6 REWARD=gsm8k EVAL_N=100 TRAIN_ROWS=7473 ./run.sh
 ```
 
 To watch the run on the "RL (GRPO) on Trainium" dashboard of [`observability/neuron-observer`](../../../observability/neuron-observer/), start the Job with the Pushgateway's address:

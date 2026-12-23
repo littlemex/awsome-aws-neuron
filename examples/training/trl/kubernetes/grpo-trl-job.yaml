@@ -48,6 +48,8 @@ spec:
               value: "0"
             - name: EVAL_MAX_NEW
               value: "256"
+            - name: TRAIN_ROWS
+              value: "8"
           command: ["bash", "-c"]
           args:
             - |
@@ -63,7 +65,7 @@ spec:
               fi
               python3 /opt/grpo/grpo_trl.py --model /work/model --data /work/gsm8k/train.parquet \
                 --steps "$TRAIN_STEPS" --group 4 --reward "$REWARD" --lr "$LEARNING_RATE" \
-                --max-completion-len "$MAX_COMPLETION_LEN" "${EVAL_ARGS[@]}"
+                --max-completion-len "$MAX_COMPLETION_LEN" --train-rows "$TRAIN_ROWS" "${EVAL_ARGS[@]}"
               python3 /opt/grpo/result_line.py /work/result.json /opt/grpo
           resources:
             limits:
