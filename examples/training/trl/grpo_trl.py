@@ -133,7 +133,13 @@ def main() -> None:
     cfg = GRPOConfig(output_dir=a.out, max_steps=a.steps, per_device_train_batch_size=a.group, num_generations=a.group,
                      max_completion_length=a.max_completion_len, learning_rate=a.lr, logging_steps=1, report_to=[],
                      bf16=True, use_vllm=False, save_strategy="no", dataloader_num_workers=0,
-                     model_init_kwargs={"device_map": None})
+                     model_init_kwargs={"device_map": None},
+                     # forces every rollout's completions to the same length as --max-completion-len regardless
+                     # of EOS, the same fixed-shape trick evaluate_gsm8k uses, so Neuron compiles the generation
+                     # graph on step 1 and reuses it; without this, a completion that stops early changes the
+                     # shape and every step recompiles (337-433 s/step observed at --max-completion-len 256,
+                     # instead of one compile then ~5 s/step as the smoke test's fixed 32-token completions show)
+                     generation_kwargs={"min_new_tokens": a.max_completion_len})
     record = RecordSteps()
     callbacks = [record] + ([PushMetrics(a.push_url, a.run)] if a.push_url else [])
     trainer = GRPOTrainer(model=a.model, reward_funcs=digits_reward if a.reward == "digits" else boxed_reward, args=cfg, train_dataset=ds, callbacks=callbacks)
