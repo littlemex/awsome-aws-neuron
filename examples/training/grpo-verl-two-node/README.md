@@ -25,7 +25,7 @@ The result records what `../grpo-verl/README.md`'s table already covers (steps, 
 | Check | What it shows |
 |---|---|
 | `trainer_and_rollout_on_different_nodes` | The head pod's and the worker pod's `spec.nodeName` differ |
-| `efa_bytes_moved_on_head` / `efa_bytes_moved_on_worker` | A byte counter under `/sys/class/infiniband/<ibdev>/ports/1/hw_counters/` on *each* node's own EFA interface increased from before to after the run, read with `efa_iface.sh` and `hw_counters.sh` (copies of the scripts of the same name in `micro-benchmarks/nccom-test-efa`) |
+| `efa_bytes_moved_on_head` / `efa_bytes_moved_on_worker` | A byte counter of *each* node's own EFA interface (`rdma statistic show link <ibdev>/1`) increased from before to after the run, read with `efa_iface.sh` (a copy of the script of the same name in `micro-benchmarks/nccom-test-efa`) and `hw_counters.sh` (started as a copy of that example's script; see its own header comment for why it reads the `rdma` tool instead of that script's `/sys/class/infiniband/<ibdev>/ports/1/hw_counters/`, which does not exist on this cluster) |
 
 The head pod reads the worker pod's counters over SSH, with a keypair `run.sh` generates fresh for the run and that authorizes nothing else (see `kubernetes/grpo-verl-two-node.yaml`), the same mechanism `micro-benchmarks/nccom-test-efa/launcher.sh` uses to read its worker's counters.
 
