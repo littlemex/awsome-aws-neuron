@@ -23,10 +23,15 @@ L.ENGINE_TP_SIZE = int(os.environ.get("ENGINE_TP_SIZE", "2"))
 NUM_TRAINER_CORES = int(os.environ.get("NUM_TRAINER_CORES", "2"))
 SEQ_LENGTH = int(os.environ.get("SEQ_LENGTH", "2048"))
 MODEL_REVISION = os.environ.get("MODEL_REVISION", "c1899de289a04d12100db370d81485cdf75e47ca")
+LR = os.environ.get("LR", "1e-6")
 
 # smoke: 2 rollouts of 2 prompts x 2 samples, 64 response tokens, one training batch of 4 per rollout.
+# learn: a real GSM8K reward (--rm-type math, below) instead of the smoke test's digits_reward, and enough
+# response tokens for a boxed answer to fit, so a run can move accuracy rather than only move the weights
+# (Issue #37). Both share NUM_ROLLOUT and LR, since only one recipe runs at a time.
 # Fields: num_rollout, rollout_batch_size, n_samples_per_prompt, max_response_len, global_batch_size.
 L._RECIPES["smoke"] = L._Recipe(int(os.environ.get("NUM_ROLLOUT", "2")), 2, 2, 64, 4, enable_eval=False)
+L._RECIPES["learn"] = L._Recipe(int(os.environ.get("NUM_ROLLOUT", "2")), 4, 4, 256, 16, enable_eval=False)
 
 MODEL = L.TitanNeuronModel(
     name="Qwen3-0.6B",
@@ -37,9 +42,12 @@ MODEL = L.TitanNeuronModel(
     train_args="--distributed-backend neuron:neuron,cpu:gloo ",
 )
 
-# execute_train names dapo-math; flags given later win, so these point the rollout at GSM8K. The reward is the
-# smoke-test reward of digits_reward.py, beside this file, because the GSM8K reward is 0 at 64 tokens.
-GSM8K_ARGS = "--prompt-data {data_dir}/gsm8k/train.parquet --input-key messages --custom-rm-path digits_reward.reward "
+# execute_train names dapo-math; flags given later win, so these point the rollout at GSM8K. The smoke recipe's
+# reward is digits_reward.py, beside this file, because the GSM8K reward is 0 at the smoke recipe's 64 tokens; the
+# learn recipe's 256 response tokens leave room for a boxed answer, so it uses miles' own built-in "math" reward
+# (grade_answer_verl against the "label" column prepare_gsm8k.py writes).
+GSM8K_ARGS_SMOKE = "--prompt-data {data_dir}/gsm8k/train.parquet --input-key messages --custom-rm-path digits_reward.reward "
+GSM8K_ARGS_LEARN = "--prompt-data {data_dir}/gsm8k/train.parquet --input-key messages --rm-type math "
 
 app = typer.Typer()
 
@@ -71,7 +79,10 @@ def sglang(args: L.ScriptArgs):
 def train(args: L.ScriptArgs):
     """Train on cores 0..NUM_TRAINER_CORES-1 against the sglang server."""
     _prepare(args)
-    args.extra_args = GSM8K_ARGS.format(data_dir=args.data_dir) + args.extra_args
+    gsm8k_args = GSM8K_ARGS_LEARN if args.recipe == "learn" else GSM8K_ARGS_SMOKE
+    # GSM8K_ARGS*'s own flags already win over execute_train's defaults by coming later; --lr here wins over
+    # GSM8K_ARGS* the same way, since args.extra_args is appended last of all.
+    args.extra_args = gsm8k_args.format(data_dir=args.data_dir) + f"--lr {LR} " + args.extra_args
     L.execute_train(args, MODEL, launcher_file=__file__)
 
 
