@@ -91,8 +91,10 @@ def main():
     print(f"[{args.mode.upper()}] {n} tensors, {total_bytes / (1 << 20):.1f} MiB total, "
           f"mem={args.mem} backend={args.backend} device={args.device}", flush=True)
 
-    agent = make_agent(args.mode, args.mem, args.backend, args.device, args.port)
+    # torch_neuronx (make_tensors) before nixl_cu12 (make_agent) in every process: see
+    # fanout_bench.py's target_worker for why the other order is unreliable.
     tensors = make_tensors(args.mem, args.device, shapes, fill=(args.mode == "target"))
+    agent = make_agent(args.mode, args.mem, args.backend, args.device, args.port)
     tuples = raw_tuples(args.mem, tensors)
 
     if args.mem == "neuron":
