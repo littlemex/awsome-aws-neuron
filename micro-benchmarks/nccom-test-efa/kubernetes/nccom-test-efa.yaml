@@ -1,11 +1,13 @@
 # Two-node EFA collective test on Trainium 2 (Issue #20, step 6): a launcher Job (one pod, rank 0)
-# and a worker Job (one pod), each with the whole Neuron device and the EFA interface of one
-# trn2.3xlarge, on two different nodes. The launcher runs nccom-test's mpi mode over SSH to the
-# worker (see README.md: nccom-test has no launch mode but mpi and slurm, and slurm does not apply
-# here). The SSH keypair is generated fresh for the run by run.sh and carried in the Secret below;
-# it authorizes nothing but one pod of this Job reaching the other's sshd for this run's lifetime.
+# and a worker Job (one pod), each with the whole Neuron device(s) and EFA interface(s) of one
+# node, on two different nodes. The launcher runs nccom-test's mpi mode over SSH to the worker
+# (see README.md: nccom-test has no launch mode but mpi and slurm, and slurm does not apply here).
+# The SSH keypair is generated fresh for the run by run.sh and carried in the Secret below; it
+# authorizes nothing but one pod of this Job reaching the other's sshd for this run's lifetime.
 # The scripts and the Secret's keys come from the ConfigMap nccom-test-efa-scripts and the Secret
-# nccom-test-efa-ssh (see run.sh).
+# nccom-test-efa-ssh (see run.sh). The per-pod device count, EFA interface count, memory and
+# default world size below are placeholders run.sh fills in from the node's instance type, not
+# literal defaults of this manifest (see README.md, "Instance sizing").
 apiVersion: v1
 kind: Secret
 metadata:
@@ -72,11 +74,11 @@ spec:
           resources:
             requests:
               cpu: "1"
-              memory: 2Gi
+              memory: NCCOM_POD_MEMORY
             limits:
-              aws.amazon.com/neuron: 1
-              vpc.amazonaws.com/efa: 1
-              memory: 2Gi
+              aws.amazon.com/neuron: NCCOM_NEURON_DEVICES
+              vpc.amazonaws.com/efa: NCCOM_EFA_INTERFACES
+              memory: NCCOM_POD_MEMORY
           volumeMounts:
             - name: scripts
               mountPath: /opt/nccom
@@ -146,7 +148,7 @@ spec:
             - name: NCCOM_OP
               value: allr
             - name: NCCOM_WORKERS
-              value: "2"
+              value: "NCCOM_WORKERS_DEFAULT"
             - name: NCCOM_MINBYTES
               value: 1K
             - name: NCCOM_MAXBYTES
@@ -160,11 +162,11 @@ spec:
           resources:
             requests:
               cpu: "1"
-              memory: 2Gi
+              memory: NCCOM_POD_MEMORY
             limits:
-              aws.amazon.com/neuron: 1
-              vpc.amazonaws.com/efa: 1
-              memory: 2Gi
+              aws.amazon.com/neuron: NCCOM_NEURON_DEVICES
+              vpc.amazonaws.com/efa: NCCOM_EFA_INTERFACES
+              memory: NCCOM_POD_MEMORY
           volumeMounts:
             - name: scripts
               mountPath: /opt/nccom
