@@ -122,7 +122,8 @@ def main():
         agent.send_notif("initiator", b"combined|" + agent.get_serialized_descs(combined_local))
         for i, d in enumerate(single_local):
             agent.send_notif("initiator", f"single{i}|".encode() + agent.get_serialized_descs(d))
-        expected = args.reps * (1 + n)
+        # +1 for the initiator's own untimed priming transfer below, before its timed reps.
+        expected = 1 + args.reps * (1 + n)
         done = 0
         while done < expected:
             notifs = agent.get_new_notifs()
@@ -151,18 +152,38 @@ def main():
         time.sleep(0.02)
     single_remote = [single_remote[i] for i in range(n)]
 
-    def do_xfer(local_descs, remote_descs, tag):
+    def do_xfer(local_descs, remote_descs, tag, fatal=True):
         handle = agent.initialize_xfer("READ", local_descs, remote_descs, "target", tag)
         state = agent.transfer(handle)
         if state == "ERR":
-            raise SystemExit(f"[ERR] post failed ({tag})")
+            if fatal:
+                raise SystemExit(f"[ERR] post failed ({tag})")
+            raise RuntimeError(f"post failed ({tag})")
         while True:
             state = agent.check_xfer_state(handle)
             if state == "ERR":
-                raise SystemExit(f"[ERR] xfer failed ({tag})")
+                if fatal:
+                    raise SystemExit(f"[ERR] xfer failed ({tag})")
+                raise RuntimeError(f"xfer failed ({tag})")
             if state == "DONE":
                 break
         agent.release_xfer_handle(handle)
+
+    # The real cluster's two Jobs start within the same second, unlike every ad-hoc kubectl-exec
+    # test (where the target process was always started first by hand); the initiator's first
+    # createXferReq can then intermittently hit NIXL_ERR_NOT_FOUND ("no potential backend found")
+    # even though the metadata/notif exchange above already completed -- the same race
+    # fanout_bench.py's prime() documents and retries for its own first transfer per device.
+    # One untimed, retried transfer here (counted by target's `expected` above) flushes it out
+    # before it can land inside a timed rep.
+    for attempt in range(10):
+        try:
+            do_xfer(combined_local, combined_remote, b"prime", fatal=False)
+            break
+        except RuntimeError as e:
+            if attempt == 9:
+                raise SystemExit(f"[ERR] priming transfer never succeeded: {e}")
+            time.sleep(0.3)
 
     batched_times = []
     for r in range(args.reps):
