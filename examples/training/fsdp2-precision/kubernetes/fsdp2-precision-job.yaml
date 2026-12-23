@@ -1,7 +1,7 @@
 # FSDP2 precision smoke test of examples/training/fsdp2-precision on one Trainium2 chip: BF16,
 # FP32-master+BF16, torchao Float8Linear and torchao MXFP8Linear, each either running or raising
 # with the exact error recorded; then a forward-only NKI nc_matmul micro-check with float8
-# operands and platform_target="trn2", independent of any training framework's own gating.
+# operands on this pod's real NeuronDevice, independent of any training framework's own gating.
 # The scripts come from the ConfigMap fsdp2-precision-scripts, which run.sh creates.
 apiVersion: batch/v1
 kind: Job
@@ -16,6 +16,18 @@ spec:
         app.kubernetes.io/name: fsdp2-precision
     spec:
       restartPolicy: Never
+      # This cluster's other Trainium2 node runs a long-lived pod from an unrelated session;
+      # this example must never land there even for the duration of one Job, so it is excluded
+      # by hostname rather than relying on device availability alone.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values:
+                      - ip-10-0-27-2.sa-east-1.compute.internal
       tolerations:
         - key: aws.amazon.com/neuron
           operator: Exists
@@ -33,9 +45,12 @@ spec:
           args:
             - |
               set -euo pipefail
-              # No pip install: torch-neuronx's own DLC already ships torchao-neuron (the fork
-              # with the trn3-gated `neuron::` ops) and transformers; installing public PyPI
-              # torchao here would shadow that fork and change what this example measures.
+              # Installs only transformers (pinned, matching the sibling grpo-* examples'
+              # requirements.txt). Does NOT install torchao: the DLC already ships it as the
+              # Neuron fork torchao-neuron (the one with the trn3-gated `neuron::` ops), and
+              # installing public PyPI torchao would shadow that fork and change what this
+              # example measures.
+              pip install --no-input --quiet transformers==5.27.1
               pip list 2>/dev/null | grep -iE '^(torch|torch-neuronx|torchao|torchao-neuron|transformers) '
               torchrun --nproc_per_node=4 /opt/fsdp2/fsdp2_precision.py --steps 5 --result-file /work/fsdp2-result.json
               python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json
