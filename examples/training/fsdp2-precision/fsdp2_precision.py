@@ -159,14 +159,24 @@ def linear_fqns(model: nn.Module):
     return [name for name, m in model.named_modules() if isinstance(m, nn.Linear)]
 
 
-def convert_float8(model: nn.Module) -> None:
+def convert_float8(model: nn.Module) -> dict:
     """In-place: every eligible `nn.Linear` of the model becomes a torchao `Float8Linear`
     (dynamic e4m3 scaling, `torchtitan`'s plain `float8`). Raises whatever torchao raises on
     a device that cannot run it -- `convert_to_float8_training` itself only filters which
-    `nn.Linear` modules qualify (16-byte alignment); it does not check the device."""
+    `nn.Linear` modules qualify (16-byte alignment); it does not check the device. Returns the
+    `Float8LinearConfig`'s scaling config -- recorded regardless of whether the mode later
+    raises, so a `_scaled_mm` rejection names which scale configuration it rejected instead of
+    leaving that to be inferred from reading torchao's default (`ScalingGranularity.TENSORWISE`
+    for every `CastConfig` unless a `recipe_name` is given, e.g. `"rowwise"`)."""
     from torchao.float8 import convert_to_float8_training
+    from torchao.float8.config import Float8LinearConfig
 
-    convert_to_float8_training(model)
+    config = Float8LinearConfig()  # the same default convert_to_float8_training uses when config=None
+    convert_to_float8_training(model, config=config)
+    return {"scaling_type_input": str(config.cast_config_input.scaling_type),
+            "scaling_granularity_input": str(config.cast_config_input.scaling_granularity),
+            "scaling_granularity_weight": str(config.cast_config_weight.scaling_granularity),
+            "scaling_granularity_grad_output": str(config.cast_config_grad_output.scaling_granularity)}
 
 
 def _swap_linear(module: nn.Module, cls, **kwargs) -> None:
@@ -238,11 +248,12 @@ def run_mode(mode: str, rank: int, world: int, mesh, dev, a) -> dict:
     runs `a.steps` synthetic steps. Returns a dict with `ran: bool`; on failure, `error_type`,
     `error_message`, and `error_frame` (the last traceback line inside a Neuron/torchao/FSDP
     frame, the one that names where it actually stopped, not just the caller in this script)."""
+    precision_config = None
     try:
         model, cfg = build_model(a.vocab, a.d, a.ff, a.layers, a.heads, a.kv_heads, seed=0)
         model = model.to(dev)
         if mode == "float8":
-            convert_float8(model)
+            precision_config = convert_float8(model)
         elif mode == "mxfp8":
             convert_mxfp8(model, kernel_preference="AUTO")
         elif mode == "mxfp8-neuron":
@@ -273,13 +284,19 @@ def run_mode(mode: str, rank: int, world: int, mesh, dev, a) -> dict:
                 "weights_moved": all(s["max_param_change"] > 0 for s in steps),
                 "fp8_op_evidence": fp8_ops_seen,
                 "fp8_op_dispatched": len(fp8_ops_seen) > 0,
-                "dispatch_debug_evidence": steps[0].get("dispatch_debug_evidence")}
+                "dispatch_debug_evidence": steps[0].get("dispatch_debug_evidence"),
+                "precision_config": precision_config}
     except Exception as e:  # noqa: BLE001 -- the exception itself is the evidence for this mode
         tb = traceback.format_exc()
         neuron_frames = [l for l in tb.splitlines() if "site-packages" in l and
                           ("neuron" in l.lower() or "torchao" in l.lower() or "fsdp" in l.lower())]
         log(rank, f"{mode} raised {type(e).__name__}: {e}")
+        # precision_config, when set (float8), names the exact scale configuration
+        # (scaling_type/scaling_granularity) that was in effect when this mode raised -- e.g.
+        # which of "tensorwise"/"rowwise" torch._scaled_mm rejected, not left to be inferred
+        # from torchao's source.
         return {"ran": False, "error_type": type(e).__name__, "error_message": str(e)[:2000],
+                "precision_config": precision_config,
                 "error_frame": neuron_frames[-1].strip() if neuron_frames else "",
                 "traceback_tail": "\n".join(tb.splitlines()[-25:])}
 

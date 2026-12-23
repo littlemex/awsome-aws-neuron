@@ -44,12 +44,17 @@ at a *different* layer, not the one single switch an earlier reading of the sour
   trying it on trn2 and recording the error is the expected outcome, not a bug to fix.
 
 The NKI micro-check, which calls `nisa.nc_matmul` directly and never imports `torchao`, is
-unaffected by any of the above. `nc_matmul`'s own API doc (`neuron-nki-docs`'s
-`api-nki-isa-tensor.md`) lists its basic-mode input dtypes as `float8_e4m3`/`float8_e5m2` on this
-chip (NeuronCore-v3/gen3), with the OCP `float8_e4m3fn` variant added only "Starting
-NeuronCore-v4" (trn3) -- so `float8_e4m3`/`float8_e5m2` are expected to run and `float8_e4m3fn`
-is expected to fail here, and AWS's own NKI ISA test suite compiles an FP8 `nc_matmul` targeting
-trn2 (`aws-neuron-sdk/nki/test/test_nki_isa_nc_matmul.py`). With `--profile`, this example goes
+unaffected by any of the above, and tests two dtypes that are easy to conflate: `nl.float8_e4m3`
+is Trainium's own native E4M3 encoding (range +/-240); `nl.float8_e4m3fn` is the OCP-standard
+E4M3FN (range +/-448). `nc_matmul`'s own API doc (`neuron-nki-docs`'s `api-nki-isa-tensor.md`)
+lists `float8_e4m3`/`float8_e5m2` as basic-mode inputs on this chip (NeuronCore-v3/gen3) without
+restriction, and adds `float8_e4m3fn` only "Starting NeuronCore-v4" (trn3) -- so
+`float8_e4m3`/`float8_e5m2` are expected to run and `float8_e4m3fn` is expected to fail here.
+This is not just a doc claim: a real, public trn2.48xlarge production inference kernel uses
+`nl.float8_e4m3` directly in `nisa.nc_matmul(..., perf_mode=double_row)`
+([`moe_ep_nki.py#L90,L405-L407`](https://github.com/uw-syfi/merlin/blob/b398747/merlin/serving/ergo/neuron/ops/moe_ep_nki.py#L90)),
+and AWS's own NKI ISA test suite compiles an FP8 `nc_matmul` targeting trn2
+(`aws-neuron-sdk/nki/test/test_nki_isa_nc_matmul.py`). With `--profile`, this example goes
 one level below that: `neuron-explorer`'s `Instruction` parquet table's `src1_dtype`/
 `src2_dtype` columns are "decoded from [the] instruction's ISA representation" of the *compiled*
 MATMUL instruction, per `neuron-explorer view --show-profile-schema` -- the dtype the Tensor

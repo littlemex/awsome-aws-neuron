@@ -11,13 +11,27 @@ that gate and asks the compiler and the Tensor Engine directly: compile and run 
 Written per AWS's own `neuron-agentic-development` skills (`aws-neuron/neuron-agentic-development`
 @dfdd033, SDK 2.34): `neuron-nki-docs`'s `api-nki-isa-tensor.md` documents `nc_matmul`'s basic
 (non-`double_row`) input dtypes as `float8_e4m3/float8_e5m2/bfloat16/float16/tfloat32/float32`,
-noting `float8_e4m3fn` (the OCP variant) is added only "Starting NeuronCore-v4" (trn3) -- so on
-this trn2 (NeuronCore-v3) chip, `float8_e4m3`/`float8_e5m2` are expected to run and `float8_e4m3fn`
-is expected to fail, and that failure is the hardware/compiler agreeing with its own published
-dtype table, not evidence against trn2 FP8 support. `nc_matmul` also has an FP8-only
-`perf_mode=matmul_perf_mode.double_row` ("FP8 double performance mode") exclusive to trn2/trn3 --
-this script does not exercise it, since the basic mode is enough to answer "does trn2 run an FP8
-matmul at all".
+noting `float8_e4m3fn` (the OCP variant) is added only "Starting NeuronCore-v4" (trn3). The
+`trn3`-only dtype is specifically the OCP `float8_e4m3fn` (range +/-448) -- `nl.float8_e4m3` is a
+*different*, Trainium-native E4M3 encoding (range +/-240) that the same doc page lists as a basic
+`nc_matmul` input on this trn2 (NeuronCore-v3) chip without restriction. This is not just a doc
+claim: AWS's own production MoE inference kernel uses `nl.float8_e4m3` directly in an
+`nisa.nc_matmul(..., perf_mode=double_row)` call on trn2.48xlarge
+([`moe_ep_nki.py#L90`](https://github.com/uw-syfi/merlin/blob/b398747/merlin/serving/ergo/neuron/ops/moe_ep_nki.py#L90),
+[`#L405-L407`](https://github.com/uw-syfi/merlin/blob/b398747/merlin/serving/ergo/neuron/ops/moe_ep_nki.py#L405-L407)),
+and a neighboring file's comment on the two formats' shared bit pattern within Trainium's
+narrower range --
+[`attn_decode.py#L176`](https://github.com/uw-syfi/merlin/blob/b398747/merlin/serving/ergo/neuron/ops/attn_decode.py#L176):
+`"Trainium E4M3 bytes (|x| <= 240: same bits)"` -- confirms the two encodings agree bit-for-bit
+inside +/-240 but are not the same dtype. So testing all three dtypes here and expecting
+`float8_e4m3`/`float8_e5m2` to run while `float8_e4m3fn` fails on trn2 is the conclusion this
+example's own doc reading and a real production trn2 inference kernel both point to -- the
+question this script (and `--profile`'s instruction-level check) answers is whether *this*
+example's own run independently confirms it on real hardware. `nc_matmul` also has an FP8-only
+`perf_mode=matmul_perf_mode.double_row` ("FP8 double performance mode") exclusive to trn2/trn3,
+which is what that production kernel uses for its throughput -- this script's basic (non-
+`double_row`) mode is enough to answer "does trn2 run an FP8 matmul at all", so it does not
+exercise `double_row` itself.
 
 `neuron-nki-writing`'s own `nki.execute` example is followed for running a `@nki.jit` kernel on
 `numpy` inputs: `nki.execute(kernel, *args)`, which "[c]ompiles ... into a NEFF ... and executes
