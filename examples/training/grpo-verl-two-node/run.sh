@@ -20,11 +20,21 @@ export GRPO_TWO_NODE_SSH_PRIVATE_KEY_B64 GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64
 GRPO_TWO_NODE_SSH_PRIVATE_KEY_B64=$(base64 <"$key_dir/id_ed25519" | tr -d '\n')
 GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64=$(base64 <"$key_dir/id_ed25519.pub" | tr -d '\n')
 
+# MODEL_HF_REPO/MODEL_REVISION/GRPO_BUCKET_MB default to setup.sh's own Qwen3-0.6B pin and
+# neuron_gsm8k.yaml's own 64; the manifest's placeholder tokens are not these variables' own
+# names (the manifest also has a "- name: MODEL_REVISION" field, and a placeholder is a literal
+# text substitution over the whole manifest, so reusing the variable's name as its own placeholder
+# would rewrite that unrelated field too).
+: "${MODEL_HF_REPO:=Qwen/Qwen3-0.6B}"
+: "${MODEL_REVISION:=c1899de289a04d12100db370d81485cdf75e47ca}"
+: "${GRPO_BUCKET_MB:=64}"
+export GRPO_MODEL_HF_REPO_VALUE=$MODEL_HF_REPO GRPO_MODEL_REVISION_VALUE=$MODEL_REVISION GRPO_BUCKET_MB_VALUE=$GRPO_BUCKET_MB
+
 exec python3 ../../common/run_example.py \
   --job-file kubernetes/grpo-verl-two-node.yaml --job grpo-verl-two-node-head --configmap grpo-verl-two-node-scripts \
   --file grpo-head.sh --file grpo-worker.sh --file setup.sh --file neuron_gsm8k.yaml \
   --file grpo_two_node_result.py --file efa_iface.sh --file hw_counters.sh \
   --file patches/verl-hardware-plugin-sampler.patch \
   --placeholder GRPO_TWO_NODE_SSH_PRIVATE_KEY_B64 --placeholder GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64 \
-  --pass-env MODEL_HF_REPO --pass-env MODEL_REVISION --pass-env GRPO_BUCKET_MB \
+  --placeholder GRPO_MODEL_HF_REPO_VALUE --placeholder GRPO_MODEL_REVISION_VALUE --placeholder GRPO_BUCKET_MB_VALUE \
   --timeout 7500
