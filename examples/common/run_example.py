@@ -167,8 +167,14 @@ def run() -> None:
         manifest = manifest.replace(name, os.environ[name])
     for name in a.pass_env:
         if os.environ.get(name):
-            manifest = kubectl("set", "env", "--local", "-f", "-", f"{name}={os.environ[name]}", "-o", "yaml",
-                               input_text=manifest)
+            # "kubectl set env --local" prints nothing, with exit 0, when the value given is already the
+            # manifest's own value for that variable (nothing changed) - not just when nothing matches. An empty
+            # result here is that no-op, not a manifest with every object removed, so the manifest already said
+            # what was asked and is kept as is.
+            updated = kubectl("set", "env", "--local", "-f", "-", f"{name}={os.environ[name]}", "-o", "yaml",
+                              input_text=manifest)
+            if updated.strip():
+                manifest = updated
     objects = [(o["kind"].lower(), o["metadata"]["name"]) for o in manifest_objects(manifest)]
     jobs = [n for k, n in objects if k == "job"]
     job = a.job or (jobs[0] if len(jobs) == 1 else None)
