@@ -106,10 +106,14 @@ mapfile -t public_overrides <<< "$runtime_overrides"
 export RUN_DIR=${RUN_DIR:-/work/run}
 mkdir -p "$RUN_DIR"
 cd "$RUN_DIR"
+#   Unlike run_neuron.sh's own ray.init() (which starts a new local cluster and needs
+#   ray_kwargs.ray_init.num_cpus=32 because the trn2.3xlarge's 12 vCPUs are not enough), ray.init()
+#   with address=auto joins the cluster the "ray start" calls above already sized (--num-cpus=16 on
+#   each pod); Ray refuses num_cpus/num_gpus together with an existing-cluster address.
 "$VERL_NEURON_PYTHON" -m verl.trainer.main_ppo \
     --config-path "$CONFIG_PATH" --config-name "$CONFIG_NAME" \
     trainer.default_local_dir="$RUN_DIR/checkpoints" "${public_overrides[@]}" \
-    "++ray_kwargs.ray_init.address=auto" ray_kwargs.ray_init.num_cpus=32 2>&1 | tee "$RUN_DIR/train.log"
+    "++ray_kwargs.ray_init.address=auto" 2>&1 | tee "$RUN_DIR/train.log"
 status=${PIPESTATUS[0]}
 
 HEAD_AFTER=$(bash /opt/grpo/hw_counters.sh "$HEAD_IBDEV")
