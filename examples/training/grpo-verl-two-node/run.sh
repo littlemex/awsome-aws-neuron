@@ -34,7 +34,7 @@ exec python3 ../../common/run_example.py \
   --job-file kubernetes/grpo-verl-two-node.yaml --job grpo-verl-two-node-head --configmap grpo-verl-two-node-scripts \
   --file grpo-head.sh --file grpo-worker.sh --file setup.sh --file neuron_gsm8k.yaml \
   --file grpo_two_node_result.py --file efa_iface.sh --file hw_counters.sh \
-  --file patches/verl-hardware-plugin-sampler.patch \
+  --file patches/verl-hardware-plugin-sampler.patch --file patches/verl-hardware-plugin-timing.patch \
   --placeholder GRPO_TWO_NODE_SSH_PRIVATE_KEY_B64 --placeholder GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64 \
   --placeholder GRPO_MODEL_HF_REPO_VALUE --placeholder GRPO_MODEL_REVISION_VALUE --placeholder GRPO_BUCKET_MB_VALUE \
   --timeout 7500
