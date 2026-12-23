@@ -18,6 +18,17 @@ A mode that raises is not a failure of this script: the question is which layer 
 Neuron frame of the traceback -- is the evidence, recorded in the result file whether the mode
 ran or raised. Only rank 0 writes the result file; every rank prints its own [MODE] line.
 
+For a mode that does run, "it ran" is not by itself proof the matmul itself executed in float8
+instead of some earlier gate silently upcasting the tensors back to bf16/fp32 before the device
+ever sees them. Step 0 of every mode runs under a `TorchDispatchMode` (`_Fp8OpCapture`) that
+records the actual dtype of every Tensor argument passed into any op whose name matches
+`scaled_mm`/`fp8`/`mx` -- i.e. the tensors as they are at the point of dispatch to the device,
+not as torchao's Python wrapper classes merely claim them to be. `bf16`/`fp32-master` must show
+zero such calls (the negative control); `float8`/`mxfp8`/`mxfp8-neuron`, if they run at all,
+must show at least one, with float8 dtypes in `arg_dtypes`. This is op-dispatch-level evidence,
+not a raw NEFF/HLO dump -- the native "neuron" backend this script uses runs eagerly (no lazy
+graph to inspect), so there is no separate compiler IR artifact to pull dtype information from.
+
   torchrun --nproc_per_node=4 fsdp2_precision.py --steps 5 --result-file /work/result.json
 """
 
@@ -32,8 +43,40 @@ import torch
 import torch.distributed as dist
 import torch.nn as nn
 from torch.distributed.device_mesh import init_device_mesh
+from torch.utils._python_dispatch import TorchDispatchMode
 
 MODES = ["bf16", "fp32-master", "float8", "mxfp8", "mxfp8-neuron"]
+
+# Substrings of an aten/custom op's qualified name that indicate it is the kind of op torchao's
+# float8/mxfp8 paths actually dispatch to for the matmul itself (as opposed to the surrounding
+# cast/scale bookkeeping, which runs in bf16/fp32 either way).
+_FP8_OP_HINTS = ("scaled_mm", "_scaled_grouped_mm", "fp8", "mx_fp8", "mxfp8")
+
+
+class _Fp8OpCapture(TorchDispatchMode):
+    """Records, for every op dispatched inside this context, the qualified op name and the
+    dtype of every Tensor argument -- but only for ops whose name matches `_FP8_OP_HINTS`.
+    This is the evidence that the *tensors actually reaching the device-level matmul* were
+    genuinely float8 (or mx-scaled float8), not that some earlier Python-level gate merely
+    let the call through before silently upcasting. On a mode with no float8 conversion
+    (`bf16`, `fp32-master`) this list must stay empty -- that emptiness is itself the negative
+    control proving the capture mechanism isn't a false positive."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        out = func(*args, **kwargs)
+        name = str(func)
+        if any(h in name.lower() for h in _FP8_OP_HINTS) and len(self.calls) < 8:
+            flat = []
+            for x in args:
+                if isinstance(x, torch.Tensor):
+                    flat.append(str(x.dtype))
+            self.calls.append({"op": name, "arg_dtypes": flat})
+        return out
 
 
 def log(rank: int, msg: str) -> None:
@@ -104,11 +147,13 @@ def fsdp2_wrap(model: nn.Module, mesh, param_dtype):
     return model
 
 
-def one_step(model, opt, ids, labels):
+def one_step(model, opt, ids, labels, capture_fp8_ops: bool = False):
     t0 = time.time()
-    out = model(input_ids=ids, labels=labels)
-    loss = out.loss
-    loss.backward()
+    cap = _Fp8OpCapture() if capture_fp8_ops else contextlib.nullcontext()
+    with cap:
+        out = model(input_ids=ids, labels=labels)
+        loss = out.loss
+        loss.backward()
     gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
     before = next(model.parameters()).detach().to_local().float().cpu().clone() if hasattr(
         next(model.parameters()), "to_local") else next(model.parameters()).detach().float().cpu().clone()
@@ -117,8 +162,11 @@ def one_step(model, opt, ids, labels):
     after = next(model.parameters()).detach()
     after = after.to_local().float().cpu() if hasattr(after, "to_local") else after.float().cpu()
     moved = (after - before).abs().max().item()
-    return {"loss": loss.item(), "grad_norm": float(gn), "max_param_change": moved,
-            "step_seconds": round(time.time() - t0, 3)}
+    result = {"loss": loss.item(), "grad_norm": float(gn), "max_param_change": moved,
+              "step_seconds": round(time.time() - t0, 3)}
+    if capture_fp8_ops:
+        result["fp8_op_evidence"] = cap.calls
+    return result
 
 
 def run_mode(mode: str, rank: int, world: int, mesh, dev, a) -> dict:
@@ -147,12 +195,16 @@ def run_mode(mode: str, rank: int, world: int, mesh, dev, a) -> dict:
         for step in range(a.steps):
             ids = torch.randint(0, a.vocab, (a.batch, a.seqlen), device=dev)
             labels = ids.clone()
-            steps.append(one_step(model, opt, ids, labels))
+            # Only step 0 pays for dispatch capture -- it's the evidence step, not a timing one.
+            steps.append(one_step(model, opt, ids, labels, capture_fp8_ops=(step == 0)))
             log(rank, f"{mode} step {step}: {steps[-1]}")
         dist.barrier()
+        fp8_ops_seen = steps[0].get("fp8_op_evidence", [])
         return {"ran": True, "steps": steps,
                 "gradient_nonzero": all(s["grad_norm"] > 0 for s in steps),
-                "weights_moved": all(s["max_param_change"] > 0 for s in steps)}
+                "weights_moved": all(s["max_param_change"] > 0 for s in steps),
+                "fp8_op_evidence": fp8_ops_seen,
+                "fp8_op_dispatched": len(fp8_ops_seen) > 0}
     except Exception as e:  # noqa: BLE001 -- the exception itself is the evidence for this mode
         tb = traceback.format_exc()
         neuron_frames = [l for l in tb.splitlines() if "site-packages" in l and
@@ -206,11 +258,20 @@ def main() -> None:
         dist.barrier()
 
     if rank == 0 and a.result_file:
+        # Negative control: a mode that never converts anything to float8 (bf16, fp32-master)
+        # must show zero captured fp8-shaped ops -- if it doesn't, the capture mechanism itself
+        # is the thing that's broken, and any "fp8_op_dispatched: true" elsewhere is suspect.
+        no_fp8_modes = [m for m in ("bf16", "fp32-master") if results.get(m, {}).get("ran")]
+        no_fp8_clean = all(not results[m].get("fp8_op_dispatched") for m in no_fp8_modes)
+        fp8_modes = [m for m in ("float8", "mxfp8", "mxfp8-neuron") if results.get(m, {}).get("ran")]
         out = {"device": str(dev), "backend": backend, "world_size": world, "modes": results,
                "checks": {"device_is_neuron": str(dev).startswith("neuron"),
                           "every_mode_attempted": all(m in results for m in a.modes.split(",")),
                           "bf16_ran": results.get("bf16", {}).get("ran") is True,
-                          "bf16_weights_moved": results.get("bf16", {}).get("weights_moved") is True}}
+                          "bf16_weights_moved": results.get("bf16", {}).get("weights_moved") is True,
+                          "fp8_dispatch_capture_negative_control_clean": no_fp8_clean,
+                          "any_fp8_mode_ran_and_dispatched_fp8_op": any(
+                              results[m].get("fp8_op_dispatched") for m in fp8_modes)}}
         with open(a.result_file, "w") as f:
             json.dump(out, f)
     dist.barrier()

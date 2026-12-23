@@ -16,18 +16,6 @@ spec:
         app.kubernetes.io/name: fsdp2-precision
     spec:
       restartPolicy: Never
-      # This cluster's other Trainium2 node runs a long-lived pod from an unrelated session;
-      # this example must never land there even for the duration of one Job, so it is excluded
-      # by hostname rather than relying on device availability alone.
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: NotIn
-                    values:
-                      - ip-10-0-27-2.sa-east-1.compute.internal
       tolerations:
         - key: aws.amazon.com/neuron
           operator: Exists

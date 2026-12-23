@@ -15,7 +15,8 @@ import sys
 from importlib import metadata
 
 PACKAGES = ("torch", "torch-neuronx", "libneuronxla", "neuronx-cc", "transformers", "trl", "accelerate", "datasets",
-            "sglang", "torchtitan", "miles", "jax", "jax-neuronx", "vllm", "vllm-neuron", "ray")
+            "sglang", "torchtitan", "torchao", "torchao-neuron", "torchtitan-neuron", "miles", "jax", "jax-neuronx",
+            "vllm", "vllm-neuron", "ray")
 
 
 def version(name: str):
