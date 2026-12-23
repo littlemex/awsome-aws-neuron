@@ -65,7 +65,22 @@ instruction encoding says it multiplied in, one level below the StableHLO this e
 evidence (`fsdp2_precision.py`'s `_capture_dispatch_debug_log`) reaches. If this instruction-level
 step fails or the table doesn't have the rows, that is recorded explicitly rather than assumed.
 
-  python3 nki_fp8_matmul_check.py --result-file /work/matmul-result.json --profile
+A real run showed `neuron-explorer capture` cannot run in the *same process* that called
+`nki.execute`: it failed with `NRT:nrt_allocate_neuron_cores Logical Neuron Core(s) not
+available - Requested:4 Available:0 (cores busy)` -- the NKI runtime's own session, opened by
+this process's `nki.execute` calls, keeps all 4 logical NeuronCores of this trn2.3xlarge
+reserved for as long as this process is alive, so `capture` (a separate child process it then
+tries to launch) can never get any cores while its parent still holds them. Fixed with a
+two-phase split, both phases invoked by the Job's own command, not by this script re-executing
+itself: phase 1 (plain `--profile`) runs every dtype's matmul, writes the result file, and
+writes `--capture-plan` (NEFF path per dtype) -- then this process exits, releasing all 4
+cores. Phase 2 (`--capture-only`) is a fresh process with no NKI session of its own; it reads
+`--capture-plan` and merges `instruction_level_evidence` into the already-written result file.
+
+  python3 nki_fp8_matmul_check.py --result-file /work/matmul-result.json --profile \
+      --capture-plan /work/nki-profile/capture-plan.json
+  python3 nki_fp8_matmul_check.py --result-file /work/matmul-result.json --capture-only \
+      --capture-plan /work/nki-profile/capture-plan.json
 """
 
 import argparse
@@ -231,24 +246,12 @@ def profile_matmul_instruction_dtype(neff_path: str, profile_dir: str, display_n
             "MATMUL rows exist but src1_dtype/src2_dtype columns are absent in this schema version"}
 
 
-def main() -> None:
-    p = argparse.ArgumentParser()
-    p.add_argument("--m", type=int, default=128)
-    p.add_argument("--k", type=int, default=128)
-    p.add_argument("--n", type=int, default=512)
-    p.add_argument("--result-file", default=os.environ.get("RL_RESULT_FILE", ""))
-    p.add_argument("--profile", action="store_true",
-                    help="also capture an NTFF per successful dtype and read the MATMUL "
-                         "instruction's own src1_dtype/src2_dtype out of neuron-explorer's "
-                         "Instruction parquet table")
-    p.add_argument("--profile-root", default="/work/nki-profile")
-    a = p.parse_args()
-
-    # NEURON_RT_INSPECT_OUTPUT_DIR is read once by the native runtime at its first
-    # initialization in this process (the first dtype's nki.execute call) -- a real run showed
-    # re-assigning it before later dtypes has no effect on where the runtime actually writes.
-    # So it is set once, here, before the loop; which dtype a NEFF belongs to is decided by
-    # before/after snapshots of this one shared directory (see newest_neffs), not by directory.
+def run_all_dtypes(a) -> None:
+    """Phase 1: compile+run every dtype's matmul on this process's own NKI session. If
+    `a.profile`, also records each dtype's NEFF path (via `newest_neffs` snapshots) into
+    `a.capture_plan` for phase 2 to pick up -- `neuron-explorer capture` cannot run inside this
+    same process (see module docstring: it keeps all 4 logical NeuronCores reserved until this
+    process exits), so `instruction_level_evidence` is intentionally left absent here."""
     neff_dir = os.path.join(a.profile_root, "neff-output") if a.profile else None
     if neff_dir:
         os.makedirs(neff_dir, exist_ok=True)
@@ -257,6 +260,7 @@ def main() -> None:
         os.environ["NEURON_RT_INSPECT_OUTPUT_DIR"] = neff_dir
 
     results = {}
+    capture_plan = {}
     for dtype_name in ("float8_e4m3", "float8_e4m3fn", "float8_e5m2"):
         neffs_before = newest_neffs(neff_dir)
         print(f"[MATMUL] compiling+running nc_matmul({a.m}x{a.k} @ {a.k}x{a.n}) as {dtype_name} "
@@ -271,21 +275,27 @@ def main() -> None:
                 neff_path = max(new_neffs, key=os.path.getmtime) if new_neffs else None
                 result["neff_path"] = neff_path
                 if neff_path:
-                    print(f"[MATMUL] {dtype_name}: profiling NEFF {neff_path} ...", flush=True)
-                    result["instruction_level_evidence"] = profile_matmul_instruction_dtype(
-                        neff_path, os.path.join(a.profile_root, dtype_name, "profile"), dtype_name)
+                    capture_plan[dtype_name] = {
+                        "neff_path": neff_path,
+                        "profile_dir": os.path.join(a.profile_root, dtype_name, "profile")}
                 else:
-                    result["instruction_level_evidence"] = {
-                        "profiled": False,
+                    capture_plan[dtype_name] = {
+                        "neff_path": None,
                         "reason": f"no new NEFF appeared under {neff_dir} for this dtype's run "
                                   f"({len(neffs_before)} NEFF(s) existed before, "
                                   f"{len(newest_neffs(neff_dir))} after)"}
-                print(f"[MATMUL] {dtype_name}: instruction_level_evidence="
-                      f"{result['instruction_level_evidence']}", flush=True)
             results[dtype_name] = result
         except Exception as e:  # noqa: BLE001 -- the exception is the evidence for this dtype
             print(f"[MATMUL] {dtype_name}: raised {type(e).__name__}: {e}", flush=True)
             results[dtype_name] = {"ran": False, "error_type": type(e).__name__, "error_message": str(e)[:2000]}
+            if a.profile:
+                capture_plan[dtype_name] = {"neff_path": None, "reason": f"{type(e).__name__}: {e}"}
+
+    if a.profile and a.capture_plan:
+        os.makedirs(os.path.dirname(a.capture_plan) or ".", exist_ok=True)
+        with open(a.capture_plan, "w") as f:
+            json.dump(capture_plan, f)
+        print(f"[MATMUL] wrote capture plan ({len(capture_plan)} dtype(s)) to {a.capture_plan}", flush=True)
 
     if a.result_file:
         try:
@@ -293,17 +303,69 @@ def main() -> None:
             platform_target = torch_neuronx.utils.get_platform_target()
         except Exception:  # noqa: BLE001 -- best-effort; absence does not invalidate the matmul result
             platform_target = "unknown"
-        instr_evidence = {k: v.get("instruction_level_evidence") for k, v in results.items()
-                           if v.get("instruction_level_evidence") is not None}
         out = {"platform_target": platform_target, "shape": {"m": a.m, "k": a.k, "n": a.n}, "dtypes": results,
                "checks": {"any_fp8_dtype_ran_on_trn2": any(r.get("ran") for r in results.values()),
                           "profiling_requested": a.profile,
-                          "any_dtype_got_instruction_level_evidence": any(
-                              v.get("profiled") and v.get("src1_src2_dtype_counts") for v in instr_evidence.values())
-                          if a.profile else None}}
+                          "any_dtype_got_instruction_level_evidence": False if a.profile else None}}
         with open(a.result_file, "w") as f:
             json.dump(out, f)
-    print("[DONE] nki_fp8_matmul_check finished every dtype", flush=True)
+    print("[DONE] nki_fp8_matmul_check finished every dtype (phase 1: matmul)", flush=True)
+
+
+def run_capture_only(a) -> None:
+    """Phase 2: a fresh process (no NKI session of its own, so it can actually get NeuronCores)
+    that reads phase 1's `--capture-plan` and merges `instruction_level_evidence` into the
+    already-written `--result-file`. See module docstring for why this cannot be phase 1's own
+    subprocess call instead."""
+    with open(a.capture_plan) as f:
+        plan = json.load(f)
+    with open(a.result_file) as f:
+        out = json.load(f)
+
+    for dtype_name, entry in plan.items():
+        if dtype_name not in out.get("dtypes", {}):
+            continue
+        neff_path = entry.get("neff_path")
+        if neff_path:
+            print(f"[CAPTURE] {dtype_name}: profiling NEFF {neff_path} ...", flush=True)
+            evidence = profile_matmul_instruction_dtype(neff_path, entry["profile_dir"], dtype_name)
+        else:
+            evidence = {"profiled": False, "reason": entry.get("reason", "no NEFF recorded in the capture plan")}
+        print(f"[CAPTURE] {dtype_name}: instruction_level_evidence={evidence}", flush=True)
+        out["dtypes"][dtype_name]["instruction_level_evidence"] = evidence
+
+    out.setdefault("checks", {})["any_dtype_got_instruction_level_evidence"] = any(
+        v.get("instruction_level_evidence", {}).get("profiled") and
+        v.get("instruction_level_evidence", {}).get("src1_src2_dtype_counts")
+        for v in out.get("dtypes", {}).values() if isinstance(v, dict))
+    with open(a.result_file, "w") as f:
+        json.dump(out, f)
+    print("[DONE] nki_fp8_matmul_check finished every dtype (phase 2: capture)", flush=True)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--m", type=int, default=128)
+    p.add_argument("--k", type=int, default=128)
+    p.add_argument("--n", type=int, default=512)
+    p.add_argument("--result-file", default=os.environ.get("RL_RESULT_FILE", ""))
+    p.add_argument("--profile", action="store_true",
+                    help="also capture an NTFF per successful dtype and read the MATMUL "
+                         "instruction's own src1_dtype/src2_dtype out of neuron-explorer's "
+                         "Instruction parquet table (phase 1 only -- writes --capture-plan "
+                         "for a separate --capture-only process to act on; see module docstring)")
+    p.add_argument("--profile-root", default="/work/nki-profile")
+    p.add_argument("--capture-plan", default="/work/nki-profile/capture-plan.json")
+    p.add_argument("--capture-only", action="store_true",
+                    help="phase 2: skip the matmul entirely, read --capture-plan (written by a "
+                         "prior --profile run) and merge instruction_level_evidence into "
+                         "--result-file. Must run as its own fresh process -- see module docstring")
+    a = p.parse_args()
+
+    if a.capture_only:
+        run_capture_only(a)
+    else:
+        run_all_dtypes(a)
 
 
 if __name__ == "__main__":

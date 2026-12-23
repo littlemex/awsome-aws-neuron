@@ -23,7 +23,7 @@ spec:
       # (a public example cannot hardcode one account's node name). Pins to the CB node this
       # example is allowed to use; the other CB node runs an unrelated session's long-lived pod.
       nodeSelector:
-        kubernetes.io/hostname: ip-10-0-22-38.sa-east-1.compute.internal
+        kubernetes.io/hostname: ip-10-0-27-2.sa-east-1.compute.internal
       tolerations:
         - key: aws.amazon.com/neuron
           operator: Exists
@@ -58,7 +58,12 @@ spec:
               pip install --no-input --quiet --upgrade --extra-index-url https://pip.repos.neuron.amazonaws.com nrtpy==2.36.47+16ab5d80
               pip list 2>/dev/null | grep -iE '^(torch|torch-neuronx|torchao|torchao-neuron|transformers) '
               torchrun --nproc_per_node=4 /opt/fsdp2/fsdp2_precision.py --steps 5 --result-file /work/fsdp2-result.json
-              python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json --profile --profile-root /work/nki-profile
+              # Two processes, not one: a real run showed neuron-explorer capture cannot get any
+              # NeuronCores while the matmul process's own NKI session (phase 1) is still alive
+              # (it holds all 4 logical cores until the process exits) -- see
+              # nki_fp8_matmul_check.py's module docstring for the exact error.
+              python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json --profile --profile-root /work/nki-profile --capture-plan /work/nki-profile/capture-plan.json
+              python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json --capture-only --capture-plan /work/nki-profile/capture-plan.json
               python3 /opt/fsdp2/merge_results.py /work/fsdp2-result.json /work/matmul-result.json /work/result.json
               python3 /opt/fsdp2/result_line.py /work/result.json /opt/fsdp2
           resources:
