@@ -49,7 +49,7 @@ The result file ends with the example's checks, `device_is_neuron`, `all_steps_r
 | `--reward` | `gsm8k` | `gsm8k` (boxed answer equals the label) or `digits` (share of digit characters, a smoke-test reward that gives a non-zero advantage) |
 | `--lr` | `1e-6` | Learning rate |
 | `--max-completion-len` | 32 | Training completion length (`max_completion_length`) |
-| `--eval-data` | (none) | Parquet of `{messages, label}` rows for a greedy before/after GSM8K accuracy check, run with the same chat template GRPOTrainer applies to build training prompts (`apply_chat_template(..., tokenize=False, add_generation_prompt=True)`, no extra kwargs on either side) |
+| `--eval-data` | (none) | Parquet of `{messages, label}` rows for a greedy before/after GSM8K accuracy check, rendered with `apply_chat_template(..., tokenize=False, add_generation_prompt=True, enable_thinking=False)`, the same call that pre-renders `--data`'s training prompts (so GRPOTrainer sees an already-formatted string, not a message list to template itself); `enable_thinking=False` inserts an already-closed `<think></think>`, since a thinking response often runs out of `--max-completion-len` before an answer, giving zero reward |
 | `--eval-n` | 100 | Rows of `--eval-data` to use, from the start |
 | `--eval-max-new` | 256 | Generation length for the evaluation |
 | `--eval-max-prompt-len` | 256 | Padded prompt length for the evaluation; every row pads (left) to this length and generates exactly `--eval-max-new` tokens, so Neuron compiles the generation graph once instead of once per distinct prompt length |

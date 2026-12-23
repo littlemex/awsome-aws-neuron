@@ -15,7 +15,7 @@ import urllib.request
 import pandas as pd
 import torch
 from datasets import Dataset
-from transformers import TrainerCallback
+from transformers import AutoTokenizer, TrainerCallback
 from trl import GRPOConfig, GRPOTrainer
 
 # TRL log keys shown on the RL dashboard, under the names the other examples use.
@@ -68,9 +68,9 @@ def boxed_correct(text: str, label: str) -> bool:
 
 
 def evaluate_gsm8k(trainer, tokenizer, eval_rows, max_new_tokens: int, max_prompt_len: int) -> int:
-    """Greedy accuracy on a fixed set of {messages, label} rows, with the same chat template GRPOTrainer itself
-    applies to build training prompts (tokenize=False, add_generation_prompt=True, no extra template kwargs), so
-    training and evaluation never see a different prompt format for the same model.
+    """Greedy accuracy on a fixed set of {messages, label} rows, with the same chat template kwargs training's
+    prompts are pre-rendered with (enable_thinking=False; see main()'s render_tokenizer), so training and
+    evaluation never see a different prompt format for the same model.
 
     Every call pads to the same (max_prompt_len, max_new_tokens) shape, left-padding the prompt, so Neuron
     compiles the generation graph once and reuses it for every row instead of once per distinct prompt length."""
@@ -82,7 +82,8 @@ def evaluate_gsm8k(trainer, tokenizer, eval_rows, max_new_tokens: int, max_promp
     correct = 0
     with torch.no_grad():
         for i, (messages, label) in enumerate(eval_rows):
-            prompt = tokenizer.apply_chat_template(list(messages), tokenize=False, add_generation_prompt=True)
+            prompt = tokenizer.apply_chat_template(list(messages), tokenize=False, add_generation_prompt=True,
+                                                    enable_thinking=False)
             inputs = tokenizer(prompt, return_tensors="pt", padding="max_length", truncation=True,
                                max_length=max_prompt_len).to(model.device)
             out = model.generate(**inputs, max_new_tokens=max_new_tokens, min_new_tokens=max_new_tokens,
@@ -117,7 +118,16 @@ def main() -> None:
     a = p.parse_args()
 
     df = pd.read_parquet(a.data).head(8)
-    ds = Dataset.from_dict({"prompt": [list(m) for m in df["messages"]], "label": list(df["label"])})
+    # GRPOTrainer applies the tokenizer's chat template itself only when "prompt" is still a list of messages; a
+    # pre-rendered string is used as is. Qwen3's template leaves thinking on unless enable_thinking=False is given
+    # (that kwarg inserts an already-closed <think></think>), and a thinking response often runs out of
+    # --max-completion-len before an answer, so every reward is 0 - miles' own launcher disables it for the same
+    # reason (scripts/trainium/torchtitan_launch.py's --apply-chat-template-kwargs). Pre-rendering with it here,
+    # the same way evaluate_gsm8k does, keeps training and evaluation on the one prompt format either way.
+    render_tokenizer = AutoTokenizer.from_pretrained(a.model)
+    prompts = [render_tokenizer.apply_chat_template(list(m), tokenize=False, add_generation_prompt=True,
+                                                     enable_thinking=False) for m in df["messages"]]
+    ds = Dataset.from_dict({"prompt": prompts, "label": list(df["label"])})
     # TRL loads a model given by path with device_map="auto" on any non-CPU device, which spreads it over every
     # visible NeuronCore (4 on a trn2.3xlarge); device_map=None keeps the whole model on the trainer's device.
     cfg = GRPOConfig(output_dir=a.out, max_steps=a.steps, per_device_train_batch_size=a.group, num_generations=a.group,
