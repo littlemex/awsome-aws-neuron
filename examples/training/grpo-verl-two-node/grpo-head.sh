@@ -132,5 +132,11 @@ WORKER_AFTER=$([ -n "$WORKER_IBDEV" ] && "${SSH[@]}" "$WORKER_HOST" "bash /opt/g
   --head-node "${NODE_NAME:-}" --worker-node "$WORKER_NODE" \
   --out /work/result.json
 "$VERL_NEURON_PYTHON" /opt/grpo/result_line.py /work/result.json /opt/grpo
+# If the rollout engine (vLLM Neuron) was scheduled onto this pod, worker_extension.py's own
+# recv_timing/checksum_timing lines land here, in /tmp/grpo-recv-timing.jsonl, as a Ray-forwarding-
+# independent second copy of its [TAI-TIMING] logger.info() lines (see that file's own comment):
+# plain kubectl logs of this container sees this cat directly, with no Ray actor-log forwarding
+# involved. If rollout landed on the worker pod instead, this file is empty here.
+[ -s /tmp/grpo-recv-timing.jsonl ] && { echo "[RECV_TIMING_DUMP head]"; cat /tmp/grpo-recv-timing.jsonl; }
 echo "[HEAD] exit ${status}"
 exit "$status"

@@ -71,6 +71,9 @@ else
   echo "[WORKER] timed out waiting for the head; exiting 1"
   status=1
 fi
+# If rollout (vLLM Neuron) was scheduled onto this pod instead of the head's, worker_extension.py's
+# own recv_timing/checksum_timing lines land here; see grpo-head.sh's matching comment.
+[ -s /tmp/grpo-recv-timing.jsonl ] && { echo "[RECV_TIMING_DUMP worker]"; cat /tmp/grpo-recv-timing.jsonl; }
 ray stop --force >/dev/null 2>&1
 kill "$sshd_pid" 2>/dev/null
 exit "$status"

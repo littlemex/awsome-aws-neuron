@@ -1,0 +1,280 @@
+diff --git a/verl_hardware_plugin/accelerators/neuron/rollout/worker_extension.py b/verl_hardware_plugin/accelerators/neuron/rollout/worker_extension.py
+index 92cb80c..f1e2d62 100644
+--- a/verl_hardware_plugin/accelerators/neuron/rollout/worker_extension.py
++++ b/verl_hardware_plugin/accelerators/neuron/rollout/worker_extension.py
+@@ -22,6 +22,18 @@ from ..weight_sync.weight_layout import apply_box, plan_box, plan_buckets, slot_
+ 
+ logger = logging.getLogger(__name__)
+ 
++# [TAI-TIMING] logger.info() lines on this rollout-side worker can reach the driver's own stdout
++# only through Ray's cross-node actor-log forwarding, which was observed to drop these specific
++# lines under load without dropping the surrounding vLLM server log around them. Append the same
++# payload to a local file as a second, Ray-independent path: grpo-head.sh / grpo-worker.sh cat this
++# file into their own stdout (plain kubectl logs, no Ray forwarding involved) right before exit.
++def _record_timing_jsonl(payload):
++    try:
++        with open("/tmp/grpo-recv-timing.jsonl", "a") as fh:
++            fh.write(json.dumps(payload) + "\n")
++    except OSError:
++        pass
++
+ 
+ def _check_native_hook(runner, name, expected):
+     """Check the private runner contract pinned to vllm-neuron 533db849."""
+@@ -208,12 +220,30 @@ class NeuronWorkerExtension:
+         plans = [plan_box(bucket, shapes, state.inventory, state.rank, state.size) for bucket in buckets]
+         validate_box_coverage(plans, state.inventory)
+         state.endpoint.register(slot_numel_for(plans))
++        # [TAI-FIX2] slot.to("cpu") (even reused per [TAI-FIX] above) round-tripped the *whole*
++        # NIXL slot through host on every bucket, but apply_box only genuinely needs host staging
++        # for the few pieces whose destination is not a full contiguous row range (rows_only); the
++        # ordinary row-sharded case copy_()s device-to-device, the same operation any in-place
++        # weight update already performs, with no host at all. Pass the device-resident slot
++        # straight into apply_box and let it decide per piece (it stages only that one piece's own
++        # small source through host when it must, not the whole bucket).
+         applied = 0
++        # [TAI-TIMING] apply_box now reports, per piece, whether it took the device-direct path
++        # (c1, no host at all) or the host-staged path (c2, the "unsafe offset/strided" fallback);
++        # box_s is apply_box's own total wall time, the sum of both.
++        box_s = 0.0
++        stats = {}
++
++        def timed_apply(slot, plan):
++            nonlocal box_s
++            t0 = time.monotonic()
++            result = apply_box(slot, plan, state.tensors, stats=stats)
++            box_s += time.monotonic() - t0
++            return result
++
+         for plan in plans:
+             if plan.numel:
+-                applied += state.endpoint.receive(
+-                    lambda slot, plan=plan: apply_box(slot.to("cpu"), plan, state.tensors)
+-                )
++                applied += state.endpoint.receive(lambda slot, plan=plan: timed_apply(slot, plan))
+         logger.info(
+             "neuron_nixl TP rank %d applied %d pieces of %d buckets in %.2fs",
+             state.rank,
+@@ -221,9 +251,36 @@ class NeuronWorkerExtension:
+             len(plans),
+             time.monotonic() - started,
+         )
++        recv_timing = {
++            "kind": "recv_timing",
++            "tp_rank": state.rank,
++            "device_direct_s": stats.get("device_direct_s", 0.0),
++            "device_direct_n": stats.get("device_direct_n", 0),
++            "host_staged_s": stats.get("host_staged_s", 0.0),
++            "host_staged_n": stats.get("host_staged_n", 0),
++            "apply_box_s": box_s,
++            "wait_written_s": state.endpoint.wait_written_seconds,
++            "total_recv_s": time.monotonic() - started,
++        }
++        logger.info(
++            "neuron_nixl recv_timing tp_rank=%d device_direct_s=%.4f device_direct_n=%d "
++            "host_staged_s=%.4f host_staged_n=%d apply_box_s=%.4f wait_written_s=%.4f total_recv_s=%.4f",
++            recv_timing["tp_rank"],
++            recv_timing["device_direct_s"],
++            recv_timing["device_direct_n"],
++            recv_timing["host_staged_s"],
++            recv_timing["host_staged_n"],
++            recv_timing["apply_box_s"],
++            recv_timing["wait_written_s"],
++            recv_timing["total_recv_s"],
++        )
++        _record_timing_jsonl(recv_timing)
+         return applied
+ 
+     def weight_sync_checksum(self, names=None):
++        # [TAI-TIMING] (d) the read-back verification: pull each checked parameter back to host as
++        # fp64 and reduce it, to compare against the sender's checksum of the same parameters.
++        t0 = time.monotonic()
+         with resident_weight_model(self):
+             model = self.model_runner.model
+             tensors = dict(model.named_parameters())
+@@ -234,6 +291,9 @@ class NeuronWorkerExtension:
+                 if name in tensors:
+                     host = tensors[name].detach().to("cpu").to(torch.float64)
+                     checksums[name] = [host.sum().item(), host.abs().sum().item()]
++            checksum_s = time.monotonic() - t0
++            logger.info("neuron_nixl checksum_timing n_params=%d checksum_s=%.4f", len(checksums), checksum_s)
++            _record_timing_jsonl({"kind": "checksum_timing", "n_params": len(checksums), "checksum_s": checksum_s})
+             return checksums
+ 
+     def weight_sync_close(self):
+diff --git a/verl_hardware_plugin/accelerators/neuron/weight_sync/checkpoint_engine.py b/verl_hardware_plugin/accelerators/neuron/weight_sync/checkpoint_engine.py
+index 6940471..cf68b73 100644
+--- a/verl_hardware_plugin/accelerators/neuron/weight_sync/checkpoint_engine.py
++++ b/verl_hardware_plugin/accelerators/neuron/weight_sync/checkpoint_engine.py
+@@ -136,17 +136,38 @@ class NeuronNixlCheckpointEngine(CheckpointEngine):
+             validate_box_coverage(plans[key], self.inventories[key])
+             endpoint.register(slot_numel_for(plans[key]))
+         torch.distributed.barrier(group=self.export_group)
+-        for index, buffer in enumerate(iter_weight_buckets(weights, buckets, self.device)):
++        # [TAI-TIMING] break send_weights() into its phases: (a) the two device-side copies that
++        # stream a HF tensor into the NIXL send slot (iter_weight_buckets' model-tensor -> bucket
++        # buffer copy, then pack_box's bucket buffer -> registered slot copy), (b)+(e) inside
++        # endpoint.push() (see nixl_transport.py's own [TAI-TIMING] split of the RDMA write itself
++        # from the store round trip that also waits out the receiver's apply), and the three
++        # torch.distributed.barrier() calls every bucket already made (now timed instead of free).
++        gen_s = pack_s = barrier_s = 0.0
++        bucket_iter = iter_weight_buckets(weights, buckets, self.device)
++        index = 0
++        while True:
++            t0 = time.monotonic()
++            try:
++                buffer = next(bucket_iter)
++            except StopIteration:
++                break
++            gen_s += time.monotonic() - t0
+             if self.rank == 0:
+                 logger.info("neuron_nixl completing export bucket %d/%d", index + 1, len(buckets))
+             synchronize()
++            t0 = time.monotonic()
+             torch.distributed.barrier(group=self.export_group)
++            barrier_s += time.monotonic() - t0
+             for key, endpoint in self.endpoints.items():
+                 plan = plans[key][index]
+                 if plan.numel:
++                    t0 = time.monotonic()
+                     pack_box(endpoint.buffer, buffer, buckets[index], plan)
++                    pack_s += time.monotonic() - t0
+                     endpoint.push(plan.numel)
++            t0 = time.monotonic()
+             torch.distributed.barrier(group=self.export_group)
++            barrier_s += time.monotonic() - t0
+             if self.rank == 0:
+                 logger.info(
+                     "neuron_nixl delivered bucket %d/%d to all %d receivers",
+@@ -154,6 +175,9 @@ class NeuronNixlCheckpointEngine(CheckpointEngine):
+                     len(buckets),
+                     self.spec.replicas * self.spec.rollout_tp,
+                 )
++            index += 1
++        xfer_s = sum(e.xfer_seconds for e in self.endpoints.values())
++        ack_s = sum(e.ack_wait_seconds for e in self.endpoints.values())
+         logger.info(
+             "neuron_nixl rank %d exported %d HF buckets at policy step %s for %d TP receivers",
+             self.rank,
+@@ -161,6 +185,11 @@ class NeuronNixlCheckpointEngine(CheckpointEngine):
+             global_steps,
+             len(self.endpoints),
+         )
++        logger.info(
++            "neuron_nixl timing policy_step=%s rank=%d pack_iter_s=%.4f pack_box_s=%.4f "
++            "xfer_s=%.4f ack_wait_s=%.4f barrier_s=%.4f total_send_s=%.4f",
++            global_steps, self.rank, gen_s, pack_s, xfer_s, ack_s, barrier_s, time.monotonic() - started,
++        )
+         return {"timing_s/neuron_nixl/send": time.monotonic() - started} if self.rank == 0 else {}
+ 
+     async def receive_weights(self, global_steps=None):
+diff --git a/verl_hardware_plugin/accelerators/neuron/weight_sync/nixl_transport.py b/verl_hardware_plugin/accelerators/neuron/weight_sync/nixl_transport.py
+index 46f64d5..02185c4 100644
+--- a/verl_hardware_plugin/accelerators/neuron/weight_sync/nixl_transport.py
++++ b/verl_hardware_plugin/accelerators/neuron/weight_sync/nixl_transport.py
+@@ -145,6 +145,7 @@ class NixlEndpoint:
+         self.buffer = self.registration = self.remote = None
+         self.address = self.remote_address = None
+         self.transfers = {}
++        self.xfer_seconds = self.ack_wait_seconds = self.wait_written_seconds = 0.0
+         torch.zeros(1, device=self.device).cpu()
+         synchronize(lite=lite)
+         if "FI_EFA_IFACE" not in os.environ:
+@@ -192,6 +193,9 @@ class NixlEndpoint:
+             self.transfers[size] = self.agent.initialize_xfer("WRITE", local, remote, self.remote, b"")
+         transfer = self.transfers[size]
+         synchronize(lite=self.lite)
++        # [TAI-TIMING] (b) the RDMA write itself: from posting the transfer to the agent reporting
++        # DONE, excluding the store round trip below (which also waits out the receiver's apply).
++        t0 = time.monotonic()
+         state = self.agent.transfer(transfer)
+         deadline = time.monotonic() + self.timeout_s
+         while state == "PROC":
+@@ -201,9 +205,15 @@ class NixlEndpoint:
+             state = self.agent.check_xfer_state(transfer)
+         if state != "DONE":
+             raise RuntimeError(f"NIXL HBM write failed: {state}")
++        self.xfer_seconds += time.monotonic() - t0
++        # [TAI-TIMING] (e) this store round trip blocks until the receiver's apply() (device copy
++        # into the live model) finishes and sets "applied/...", so it folds the receiver's own
++        # work and the control-plane latency into the sender's wall time.
++        t0 = time.monotonic()
+         self.store.set(f"written/{self.sequence}", b"ok")
+         acknowledgement = self.store.get(f"applied/{self.sequence}")
+         self.store.delete_key(f"applied/{self.sequence}")
++        self.ack_wait_seconds += time.monotonic() - t0
+         if acknowledgement != b"ok":
+             raise RuntimeError(f"NIXL receiver rejected weights: {acknowledgement.decode()}")
+         self.sequence += 1
+@@ -211,8 +221,10 @@ class NixlEndpoint:
+     def receive(self, apply):
+         if self.sender or self.buffer is None:
+             raise RuntimeError("Connect and register a receiver before receiving weights")
++        t0 = time.monotonic()
+         self.store.get(f"written/{self.sequence}")
+         self.store.delete_key(f"written/{self.sequence}")
++        self.wait_written_seconds += time.monotonic() - t0
+         try:
+             result = apply(self.buffer)
+             synchronize(lite=self.lite)
+diff --git a/verl_hardware_plugin/accelerators/neuron/weight_sync/weight_layout.py b/verl_hardware_plugin/accelerators/neuron/weight_sync/weight_layout.py
+index e0c4efa..046113a 100644
+--- a/verl_hardware_plugin/accelerators/neuron/weight_sync/weight_layout.py
++++ b/verl_hardware_plugin/accelerators/neuron/weight_sync/weight_layout.py
+@@ -4,6 +4,7 @@
+ """Bounded BF16 HF buckets and dense native vLLM tensor-parallel layouts."""
+ 
+ import re
++import time
+ from dataclasses import dataclass
+ from math import prod
+ 
+@@ -200,23 +201,43 @@ def pack_box(slot, buffer, bucket, plan):
+         slot[piece.box_offset : piece.box_offset + piece.numel].copy_(source.reshape(-1))
+ 
+ 
+-def apply_box(host_buffer, plan, tensors):
+-    """Apply host-staged pieces without lite's unsafe offset/strided device copies."""
+-    if host_buffer.device.type != "cpu":
+-        raise ValueError("Native weight application requires a host-staged NIXL slot")
++def apply_box(buffer, plan, tensors, stats=None):
++    """Apply NIXL-slot pieces to the resident parameters.
++
++    [TAI-FIX] `buffer` no longer has to be host-staged. The common case (rows_only: the piece
++    covers every trailing dimension in full, so its destination is one contiguous row range of
++    `target`) is copy_() between two tensors that can both stay on the same Neuron device -- the
++    same operation any ordinary in-place weight update already performs, not the "offset/strided"
++    pattern the comment below used to warn about. Only the remaining case (a genuinely strided,
++    partial-column destination, e.g. one shard of a fused QKV projection) still needs the host:
++    the "lite" path's unsafe offset/strided device write this function was written to avoid. That
++    case now stages only the one piece's own (small) source through host, not the whole bucket.
++    `stats`, if given a dict, accumulates {device_direct,host_staged}_{s,n} so the caller can see
++    how many pieces took each path and for how long, without changing what either path does.
++    """
+     with torch.no_grad():
+         for piece in plan.pieces:
+             target = tensors[piece.name]
+             shape = tuple(end - start for start, end in piece.dst_box)
+-            source = host_buffer[piece.box_offset : piece.box_offset + piece.numel].view(shape)
++            source = buffer[piece.box_offset : piece.box_offset + piece.numel].view(shape)
+             rows_only = all(
+                 start == 0 and end == extent
+                 for (start, end), extent in zip(piece.dst_box[1:], target.shape[1:], strict=True)
+             )
+             if target.device.type == "cpu" or rows_only:
++                t0 = time.monotonic() if stats is not None else None
+                 target[_slices(piece.dst_box)].copy_(source)
++                if stats is not None:
++                    stats["device_direct_s"] = stats.get("device_direct_s", 0.0) + (time.monotonic() - t0)
++                    stats["device_direct_n"] = stats.get("device_direct_n", 0) + 1
+             else:
++                t0 = time.monotonic() if stats is not None else None
++                if source.device.type != "cpu":
++                    source = source.to("cpu")
+                 staged = target.detach().to("cpu")
+                 staged[_slices(piece.dst_box)].copy_(source)
+                 target.copy_(staged)
++                if stats is not None:
++                    stats["host_staged_s"] = stats.get("host_staged_s", 0.0) + (time.monotonic() - t0)
++                    stats["host_staged_n"] = stats.get("host_staged_n", 0) + 1
+     return len(plan.pieces)

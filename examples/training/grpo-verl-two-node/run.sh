@@ -29,9 +29,12 @@ GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64=$(base64 <"$key_dir/id_ed25519.pub" | tr -d '\n
 : "${MODEL_REVISION:=c1899de289a04d12100db370d81485cdf75e47ca}"
 : "${GRPO_BUCKET_MB:=64}"
 # "timing" applies only the [TAI-TIMING] logging patch (setup.sh's own default, and every earlier
-# result in results/verl-scale/); "timing-fixed" applies the same logging plus the one fix it
-# measured a need for (worker_extension.py reusing one host buffer instead of allocating a new one
-# per weight-sync bucket) to compare the per-phase timing before and after that fix.
+# result in results/verl-scale/); "timing-fixed" adds the one fix it measured a need for
+# (worker_extension.py reusing one host buffer instead of allocating a new one per weight-sync
+# bucket); "timing-fixed2" adds a second fix on top (weight_layout.py's apply_box copies
+# device-to-device for the common row-sharded case, skipping the host round trip altogether, and
+# only stages the few genuinely strided pieces through host). Each name selects the one patch file
+# of that name in patches/, to compare the per-phase timing before and after each fix.
 : "${GRPO_TIMING_VARIANT:=timing}"
 export GRPO_MODEL_HF_REPO_VALUE=$MODEL_HF_REPO GRPO_MODEL_REVISION_VALUE=$MODEL_REVISION \
   GRPO_BUCKET_MB_VALUE=$GRPO_BUCKET_MB GRPO_TIMING_VARIANT_VALUE=$GRPO_TIMING_VARIANT
@@ -41,7 +44,7 @@ exec python3 ../../common/run_example.py \
   --file grpo-head.sh --file grpo-worker.sh --file setup.sh --file neuron_gsm8k.yaml \
   --file grpo_two_node_result.py --file efa_iface.sh --file hw_counters.sh \
   --file patches/verl-hardware-plugin-sampler.patch --file patches/verl-hardware-plugin-timing.patch \
-  --file patches/verl-hardware-plugin-timing-fixed.patch \
+  --file patches/verl-hardware-plugin-timing-fixed.patch --file patches/verl-hardware-plugin-timing-fixed2.patch \
   --placeholder GRPO_TWO_NODE_SSH_PRIVATE_KEY_B64 --placeholder GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64 \
   --placeholder GRPO_MODEL_HF_REPO_VALUE --placeholder GRPO_MODEL_REVISION_VALUE --placeholder GRPO_BUCKET_MB_VALUE \
   --placeholder GRPO_TIMING_VARIANT_VALUE \

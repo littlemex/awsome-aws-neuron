@@ -58,14 +58,13 @@ grep -q 'TransferQueue==0.1.12' /opt/plugin/scripts/accelerators/neuron/setup_ne
 # so every rollout request is rejected with HTTP 400. The patch turns that guard off in the plugin's rollout server.
 git -C /opt/plugin apply /opt/grpo/verl-hardware-plugin-sampler.patch
 # Adds [TAI-TIMING] logger.info lines to checkpoint_engine.py, nixl_transport.py and
-# worker_extension.py (verl-hardware-plugin-timing.patch), or the same lines plus one fix
-# (verl-hardware-plugin-timing-fixed.patch): weight_sync_recv() used to call slot.to("cpu"),
-# allocating a brand-new pageable host tensor on every single weight-sync bucket, measured at
-# ~1.3 GB/s and the dominant per-byte cost of the whole sync; the fixed variant instead reuses one
-# host buffer (page-locked when the platform allows it) across every bucket and step. Neither
-# variant changes which tensor is sent or where it ends up, so either is safe to apply on every
-# run of this example; GRPO_TIMING_VARIANT selects which (plain timing instrumentation by
-# default, matching every earlier result in results/verl-scale/).
+# worker_extension.py (verl-hardware-plugin-timing.patch), or the same lines plus one or two
+# fixes to the receiver's device->host round trip that those logs measured as the dominant
+# per-byte cost of the whole sync (verl-hardware-plugin-timing-fixed.patch,
+# verl-hardware-plugin-timing-fixed2.patch; see each patch's own comments). None of the three
+# changes which tensor is sent or where it ends up, so any is safe to apply on every run of this
+# example; GRPO_TIMING_VARIANT selects which (plain timing instrumentation by default, matching
+# every earlier result in results/verl-scale/).
 : "${GRPO_TIMING_VARIANT:=timing}"
 git -C /opt/plugin apply "/opt/grpo/verl-hardware-plugin-${GRPO_TIMING_VARIANT}.patch"
 # The installer ends with an import check of the training engine. It needs the settings the guide sets only
