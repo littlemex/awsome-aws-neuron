@@ -60,7 +60,7 @@ which side showed it and why the fix is what it is; this README only summarizes 
 | 8 | 188.3 | 189.1 |
 | 16 | 383.6 | 384.9 |
 
-Aggregate throughput scales linearly with device count (within 0.4% of `k x` the 1-device number
+Aggregate throughput scales linearly with device count (within 2% of `k x` the 1-device number
 at every `k`), which is what one EFA interface genuinely dedicated to each device predicts and
 what a shared or contended interface would not produce.
 
