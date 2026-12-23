@@ -110,18 +110,47 @@ cd "$RUN_DIR"
 #   ray_kwargs.ray_init.num_cpus=32 because the trn2.3xlarge's 12 vCPUs are not enough), ray.init()
 #   with address=auto joins the cluster the "ray start" calls above already sized (--num-cpus=16 on
 #   each pod); Ray refuses num_cpus/num_gpus together with an existing-cluster address.
-"$VERL_NEURON_PYTHON" -m verl.trainer.main_ppo \
+#
+# main_ppo runs in the background, not piped straight to tee in the foreground: an EFA interface's
+# /sys/class/infiniband/<ibdev>/ports/1/hw_counters/ only exists while some process still holds the
+# device open (confirmed on this cluster: empty on all 16 of a node's interfaces once no pod is
+# using any of them), so the "after" snapshot has to be taken while the trainer's and the rollout's
+# NIXL agents are still live, not once main_ppo has already exited and closed them.
+GRPO_STEPS=2
+{ "$VERL_NEURON_PYTHON" -m verl.trainer.main_ppo \
     --config-path "$CONFIG_PATH" --config-name "$CONFIG_NAME" \
     trainer.default_local_dir="$RUN_DIR/checkpoints" "${public_overrides[@]}" \
-    "++ray_kwargs.ray_init.address=auto" 2>&1 | tee "$RUN_DIR/train.log"
-status=${PIPESTATUS[0]}
+    "++ray_kwargs.ray_init.address=auto"
+  echo $? > "$RUN_DIR/main_ppo.exit"
+} 2>&1 | tee "$RUN_DIR/train.log" &
+main_job=$!
+echo "[HEAD] main_ppo started in the background; watching train.log for all $((GRPO_STEPS + 1)) policy-step weight syncs (steps 0..$GRPO_STEPS) so the EFA snapshot is taken while the device is still open"
+deadline=$((SECONDS + 1800))
+while true; do
+  synced=$(grep -c "neuron_nixl applied policy step" "$RUN_DIR/train.log" 2>/dev/null || echo 0)
+  if [ "$synced" -ge "$((GRPO_STEPS + 1))" ]; then
+    echo "[HEAD] saw $synced policy-step weight syncs; snapshotting EFA counters now, while main_ppo is still running"
+    break
+  fi
+  if [ -f "$RUN_DIR/main_ppo.exit" ]; then
+    echo "[HEAD] main_ppo already exited after $synced (of $((GRPO_STEPS + 1))) policy-step weight syncs; snapshotting EFA counters anyway"
+    break
+  fi
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    echo "[ERROR] timed out waiting for $((GRPO_STEPS + 1)) policy-step weight syncs (saw $synced)"
+    break
+  fi
+  sleep 2
+done
 
 HEAD_AFTER=$(bash /opt/grpo/hw_counters.sh "$HEAD_IBDEV")
 WORKER_AFTER=$([ -n "$WORKER_IBDEV" ] && "${SSH[@]}" "$WORKER_HOST" "bash /opt/grpo/hw_counters.sh $WORKER_IBDEV" 2>/dev/null || true)
+wait "$main_job" 2>/dev/null
+status=$(cat "$RUN_DIR/main_ppo.exit" 2>/dev/null || echo 1)
 "${SSH[@]}" "$WORKER_HOST" 'touch /tmp/grpo-two-node-done' 2>/dev/null \
   || echo "[HEAD] could not signal the worker over SSH; it will time out on its own"
 
-"$VERL_NEURON_PYTHON" /opt/grpo/grpo_two_node_result.py "$RUN_DIR/train.log" 2 /work/environment.json \
+"$VERL_NEURON_PYTHON" /opt/grpo/grpo_two_node_result.py "$RUN_DIR/train.log" "$GRPO_STEPS" /work/environment.json \
   --head-before "$HEAD_BEFORE" --head-after "$HEAD_AFTER" \
   --worker-before "$WORKER_BEFORE" --worker-after "$WORKER_AFTER" \
   --head-node "${NODE_NAME:-}" --worker-node "$WORKER_NODE" \
