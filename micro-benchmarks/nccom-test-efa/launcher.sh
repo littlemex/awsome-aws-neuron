@@ -56,6 +56,8 @@ echo "[LAUNCHER] nccom-test $OP: $WORLD_SIZE rank(s) over 2 nodes, $MINBYTES to 
 # usable; FI_EFA_ENABLE_SHM_TRANSFER=0 stops it from routing same-node ranks through shared memory
 # (not expected with one rank per node here, kept for NCCOM_WORKERS set above 2).
 export FI_PROVIDER=efa FI_EFA_ENABLE_SHM_TRANSFER=0
+# The container runs as root, and nccom-test calls mpirun, which refuses root without these two.
+export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 export NEURON_RT_ROOT_COMM_ID="${POD_IP}:${PORT}"
 nccom-test -r "$WORLD_SIZE" -N 2 -b "$MINBYTES" -e "$MAXBYTES" -f "$STEPFACTOR" -d "$DATATYPE" \
   -n "$ITERS" -w "$WARMUP_ITERS" --check \
