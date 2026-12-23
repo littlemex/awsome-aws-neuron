@@ -36,8 +36,12 @@ GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64=$(base64 <"$key_dir/id_ed25519.pub" | tr -d '\n
 # only stages the few genuinely strided pieces through host). Each name selects the one patch file
 # of that name in patches/, to compare the per-phase timing before and after each fix.
 : "${GRPO_TIMING_VARIANT:=timing}"
+# GRPO_ROLLOUT_OVERRIDES (optional): space-separated extra Hydra overrides for a one-setting-at-a-
+# time rollout/vLLM config sweep; empty by default (neuron_gsm8k.yaml's own values).
+: "${GRPO_ROLLOUT_OVERRIDES:=}"
 export GRPO_MODEL_HF_REPO_VALUE=$MODEL_HF_REPO GRPO_MODEL_REVISION_VALUE=$MODEL_REVISION \
-  GRPO_BUCKET_MB_VALUE=$GRPO_BUCKET_MB GRPO_TIMING_VARIANT_VALUE=$GRPO_TIMING_VARIANT
+  GRPO_BUCKET_MB_VALUE=$GRPO_BUCKET_MB GRPO_TIMING_VARIANT_VALUE=$GRPO_TIMING_VARIANT \
+  GRPO_ROLLOUT_OVERRIDES_VALUE=$GRPO_ROLLOUT_OVERRIDES
 
 exec python3 ../../common/run_example.py \
   --job-file kubernetes/grpo-verl-two-node.yaml --job grpo-verl-two-node-head --configmap grpo-verl-two-node-scripts \
@@ -47,5 +51,5 @@ exec python3 ../../common/run_example.py \
   --file patches/verl-hardware-plugin-timing-fixed.patch --file patches/verl-hardware-plugin-timing-fixed2.patch \
   --placeholder GRPO_TWO_NODE_SSH_PRIVATE_KEY_B64 --placeholder GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64 \
   --placeholder GRPO_MODEL_HF_REPO_VALUE --placeholder GRPO_MODEL_REVISION_VALUE --placeholder GRPO_BUCKET_MB_VALUE \
-  --placeholder GRPO_TIMING_VARIANT_VALUE \
+  --placeholder GRPO_TIMING_VARIANT_VALUE --placeholder GRPO_ROLLOUT_OVERRIDES_VALUE \
   --timeout 7500

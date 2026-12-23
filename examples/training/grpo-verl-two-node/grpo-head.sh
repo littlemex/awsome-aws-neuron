@@ -115,9 +115,15 @@ GRPO_STEPS=2
 # a bucket-size sensitivity run, instead of neuron_gsm8k.yaml's own 64.
 bucket_override=()
 [ -n "${GRPO_BUCKET_MB:-}" ] && bucket_override=("actor_rollout_ref.rollout.checkpoint_engine.update_weights_bucket_megabytes=${GRPO_BUCKET_MB}")
+# GRPO_ROLLOUT_OVERRIDES (optional, set by run.sh): extra space-separated Hydra overrides, for a
+# one-setting-at-a-time rollout/vLLM config sweep (actor_rollout_ref.rollout.*, e.g.
+# tensor_model_parallel_size, enable_sleep_mode, free_cache_engine, max_num_seqs, max_model_len)
+# without adding one dedicated env var per setting.
+read -r -a rollout_overrides <<< "${GRPO_ROLLOUT_OVERRIDES:-}"
 "$VERL_NEURON_PYTHON" -m verl.trainer.main_ppo \
     --config-path "$CONFIG_PATH" --config-name "$CONFIG_NAME" \
     trainer.default_local_dir="$RUN_DIR/checkpoints" "${public_overrides[@]}" "${bucket_override[@]}" \
+    "${rollout_overrides[@]}" \
     "++ray_kwargs.ray_init.address=auto" 2>&1 | tee "$RUN_DIR/train.log"
 status=${PIPESTATUS[0]}
 
