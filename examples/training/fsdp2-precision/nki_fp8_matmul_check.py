@@ -51,7 +51,12 @@ copying PSUM -> SBUF before the HBM store, matching `api-nki-isa-tensor.md`'s ow
 
 With `--profile`, every dtype that runs is also profiled per `neuron-nki-profiling` +
 `neuron-nki-profile-querying` + `neuron-explorer-profile-schema`: `NEURON_RT_INSPECT_*` env vars
-make the runtime dump the NEFF; `neuron-explorer capture` replays it and records an NTFF trace;
+make the runtime dump the NEFF. These are set once before the loop, not per dtype -- a real
+run showed the native runtime reads `NEURON_RT_INSPECT_OUTPUT_DIR` once, at its first
+initialization in this process, and ignores every later `os.environ` re-assignment, so every
+dtype's NEFF actually landed in the *first* dtype's own per-dtype directory; `newest_neffs`
+instead snapshots the one shared directory before and after each dtype's run and takes
+whichever file is new. `neuron-explorer capture` replays the found NEFF and records an NTFF trace;
 `neuron-explorer view --ingest-only` ingests both into the `Instruction` parquet table, whose
 `src1_dtype`/`src2_dtype` columns are, per the schema (`neuron-explorer view
 --show-profile-schema`), "decoded from [the] instruction's ISA representation" of the compiled
@@ -76,12 +81,26 @@ import numpy as np
 NEFF_GLOB_EXCLUDE = "neffs"  # the runtime's own barrier_*.neff lives under an "neffs/" subdir
 
 
-def run_matmul(float8_dtype_name: str, m: int, k: int, n: int, output_dir: str = None):
+def newest_neffs(search_dir: str) -> set:
+    """All `neff_*.neff` paths under `search_dir` right now (excluding the runtime's own
+    `neffs/barrier_*.neff`). The real run showed `NEURON_RT_INSPECT_OUTPUT_DIR` is read once by
+    the native runtime at its first initialization in this process and ignored on every later
+    re-assignment in `os.environ` -- re-pointing it per dtype silently kept writing every dtype's
+    NEFF under the *first* dtype's directory, so the second and third dtypes' own `output_dir`
+    glob found nothing. `main()` now sets this env var once, before the loop, and identifies
+    each dtype's own NEFF as the file(s) that appear here that were not present just before that
+    dtype's `nki.execute` call, rather than relying on which directory it lands in."""
+    if not search_dir or not os.path.isdir(search_dir):
+        return set()
+    return {p for p in glob.glob(os.path.join(search_dir, "**", "neff_*.neff"), recursive=True)
+            if NEFF_GLOB_EXCLUDE not in p}
+
+
+def run_matmul(float8_dtype_name: str, m: int, k: int, n: int):
     """Compiles and runs one (m, k) @ (k, n) matmul on real trn2 hardware with `lhs`/`rhs`
     cast to `float8_dtype_name` NKI tiles, PSUM accumulation in fp32. Returns a dict with
-    `ran`, `max_abs_error`, `mean_rel_error`, `seconds`, `shape`, and (if `output_dir` was set
-    and the run succeeded) `neff_path` -- the NEFF this run's kernel compiled to, for `--profile`
-    to hand to `neuron-explorer` afterward."""
+    `ran`, `max_abs_error`, `mean_rel_error`, `seconds`, `shape`. Finding this run's own NEFF
+    (for `--profile` to hand to `neuron-explorer`) is the caller's job -- see `newest_neffs`."""
     import nki
     import nki.isa as nisa
     import nki.language as nl
@@ -138,13 +157,8 @@ def run_matmul(float8_dtype_name: str, m: int, k: int, n: int, output_dir: str =
     ref = lhs.astype(np.float32).T @ rhs.astype(np.float32)
     err = np.abs(out - ref)
     rel = (err / (np.abs(ref) + 1e-3)).mean()
-    result = {"ran": True, "max_abs_error": float(err.max()), "mean_rel_error": float(rel),
-              "seconds": round(seconds, 3), "shape": list(out.shape)}
-    if output_dir:
-        neffs = [p for p in glob.glob(os.path.join(output_dir, "**", "neff_*.neff"), recursive=True)
-                 if NEFF_GLOB_EXCLUDE not in p]
-        result["neff_path"] = max(neffs, key=os.path.getmtime) if neffs else None
-    return result
+    return {"ran": True, "max_abs_error": float(err.max()), "mean_rel_error": float(rel),
+            "seconds": round(seconds, 3), "shape": list(out.shape)}
 
 
 def profile_matmul_instruction_dtype(neff_path: str, profile_dir: str, display_name: str) -> dict:
@@ -163,10 +177,21 @@ def profile_matmul_instruction_dtype(neff_path: str, profile_dir: str, display_n
     def run(cmd, **kw):
         return subprocess.run(cmd, capture_output=True, text=True, timeout=180, **kw)
 
+    def cli_failure(label: str, p) -> dict:
+        # neuron-explorer's own real failure text is not reliably at the tail of stderr -- a
+        # real run showed the last ~800 chars of stderr on a *failed* `capture` call was just an
+        # `nrt_infodump` env-var dump (benign, logged regardless of outcome), which hid the
+        # actual reason. Report returncode plus the head of both streams (where CLI tools
+        # usually put the actual error) and the tail (where a traceback usually ends).
+        head = (p.stdout[:1500] + "|STDERR:" + p.stderr[:1500]).strip()
+        tail = (p.stdout[-500:] + "|STDERR_TAIL:" + p.stderr[-500:]).strip()
+        return {"profiled": False,
+                "reason": f"{label} failed (returncode={p.returncode}): head={head!r} tail={tail!r}"}
+
     cap = run(["neuron-explorer", "capture", "-n", neff_path, "-s", ntff_path,
                "--profile-nth-exec=1", "--enable-dge-notifs"])
     if cap.returncode != 0:
-        return {"profiled": False, "reason": f"neuron-explorer capture failed: {cap.stderr[-800:]}"}
+        return cli_failure("neuron-explorer capture", cap)
     ntffs = sorted(glob.glob(os.path.join(profile_dir, "*.ntff")), key=os.path.getmtime)
     if not ntffs:
         return {"profiled": False, "reason": "capture reported success but wrote no .ntff file"}
@@ -176,7 +201,7 @@ def profile_matmul_instruction_dtype(neff_path: str, profile_dir: str, display_n
     view = run(["neuron-explorer", "view", "-n", neff_path, "-s", ntff_path,
                 "--data-path", data_path, "--display-name", display_name, "--ingest-only"])
     if view.returncode != 0:
-        return {"profiled": False, "reason": f"neuron-explorer view --ingest-only failed: {view.stderr[-800:]}"}
+        return cli_failure("neuron-explorer view --ingest-only", view)
 
     instruction_parquet = os.path.join(data_path, "profiles", "global", f"{display_name}@latest",
                                         "Instruction.parquet")
@@ -219,30 +244,44 @@ def main() -> None:
     p.add_argument("--profile-root", default="/work/nki-profile")
     a = p.parse_args()
 
+    # NEURON_RT_INSPECT_OUTPUT_DIR is read once by the native runtime at its first
+    # initialization in this process (the first dtype's nki.execute call) -- a real run showed
+    # re-assigning it before later dtypes has no effect on where the runtime actually writes.
+    # So it is set once, here, before the loop; which dtype a NEFF belongs to is decided by
+    # before/after snapshots of this one shared directory (see newest_neffs), not by directory.
+    neff_dir = os.path.join(a.profile_root, "neff-output") if a.profile else None
+    if neff_dir:
+        os.makedirs(neff_dir, exist_ok=True)
+        os.environ["NEURON_RT_INSPECT_ENABLE"] = "1"
+        os.environ["NEURON_RT_INSPECT_DEVICE_PROFILE"] = "1"
+        os.environ["NEURON_RT_INSPECT_OUTPUT_DIR"] = neff_dir
+
     results = {}
     for dtype_name in ("float8_e4m3", "float8_e4m3fn", "float8_e5m2"):
-        output_dir = os.path.join(a.profile_root, dtype_name, "neff-output") if a.profile else None
-        if output_dir:
-            os.makedirs(output_dir, exist_ok=True)
-            os.environ["NEURON_RT_INSPECT_ENABLE"] = "1"
-            os.environ["NEURON_RT_INSPECT_DEVICE_PROFILE"] = "1"
-            os.environ["NEURON_RT_INSPECT_OUTPUT_DIR"] = output_dir
+        neffs_before = newest_neffs(neff_dir)
         print(f"[MATMUL] compiling+running nc_matmul({a.m}x{a.k} @ {a.k}x{a.n}) as {dtype_name} "
               f"on this pod's real NeuronDevice ...", flush=True)
         try:
-            result = run_matmul(dtype_name, a.m, a.k, a.n, output_dir=output_dir)
+            result = run_matmul(dtype_name, a.m, a.k, a.n)
             print(f"[MATMUL] {dtype_name}: ran, output {result['shape']}, "
                   f"max_abs_err={result['max_abs_error']:.4f} mean_rel_err={result['mean_rel_error']:.4f} "
                   f"seconds={result['seconds']:.2f}", flush=True)
-            if a.profile and result.get("neff_path"):
-                print(f"[MATMUL] {dtype_name}: profiling NEFF {result['neff_path']} ...", flush=True)
-                result["instruction_level_evidence"] = profile_matmul_instruction_dtype(
-                    result["neff_path"], os.path.join(a.profile_root, dtype_name, "profile"), dtype_name)
+            if a.profile:
+                new_neffs = newest_neffs(neff_dir) - neffs_before
+                neff_path = max(new_neffs, key=os.path.getmtime) if new_neffs else None
+                result["neff_path"] = neff_path
+                if neff_path:
+                    print(f"[MATMUL] {dtype_name}: profiling NEFF {neff_path} ...", flush=True)
+                    result["instruction_level_evidence"] = profile_matmul_instruction_dtype(
+                        neff_path, os.path.join(a.profile_root, dtype_name, "profile"), dtype_name)
+                else:
+                    result["instruction_level_evidence"] = {
+                        "profiled": False,
+                        "reason": f"no new NEFF appeared under {neff_dir} for this dtype's run "
+                                  f"({len(neffs_before)} NEFF(s) existed before, "
+                                  f"{len(newest_neffs(neff_dir))} after)"}
                 print(f"[MATMUL] {dtype_name}: instruction_level_evidence="
                       f"{result['instruction_level_evidence']}", flush=True)
-            elif a.profile:
-                result["instruction_level_evidence"] = {"profiled": False,
-                                                          "reason": "no NEFF found under NEURON_RT_INSPECT_OUTPUT_DIR"}
             results[dtype_name] = result
         except Exception as e:  # noqa: BLE001 -- the exception is the evidence for this dtype
             print(f"[MATMUL] {dtype_name}: raised {type(e).__name__}: {e}", flush=True)
