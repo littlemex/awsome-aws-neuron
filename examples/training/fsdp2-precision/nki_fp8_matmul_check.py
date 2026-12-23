@@ -228,15 +228,16 @@ def profile_matmul_instruction_dtype(neff_path: str, profile_dir: str, display_n
     if view.returncode != 0:
         return cli_failure("neuron-explorer view --ingest-only", view)
 
-    instruction_parquet = os.path.join(data_path, "profiles", "global", f"{display_name}@latest",
-                                        "Instruction.parquet")
-    if not os.path.exists(instruction_parquet):
-        # Two real runs (exec=1 and exec=2) both ingested with returncode 0 but produced no
-        # Instruction.parquet -- list what ingest actually wrote (and its own stdout, discarded
-        # above on success) so the next fix targets the real cause instead of guessing again.
+    # Not a single Instruction.parquet: a real run's directory listing showed this installed
+    # neuron-explorer shards some tables into Instruction_<N>.parquet (also seen: DmaPacket_1,
+    # Flow_0..Flow_8, HbmUsage_0/1) while others (Summary, Metadata) stay a single file --
+    # Instruction.parquet with no suffix never existed even though ingest returned 0 both times.
+    latest_dir = os.path.join(data_path, "profiles", "global", f"{display_name}@latest")
+    instruction_parquets = sorted(glob.glob(os.path.join(latest_dir, "Instruction*.parquet")))
+    if not instruction_parquets:
         tree = sorted(glob.glob(os.path.join(data_path, "**", "*"), recursive=True))[:200]
         return {"profiled": False,
-                "reason": f"no Instruction.parquet at {instruction_parquet} after ingest; "
+                "reason": f"no Instruction*.parquet under {latest_dir} after ingest; "
                           f"view --ingest-only stdout={view.stdout[:1500]!r}; "
                           f"files actually under data_path={tree}"}
 
@@ -246,9 +247,9 @@ def profile_matmul_instruction_dtype(neff_path: str, profile_dir: str, display_n
         return {"profiled": False, "reason": f"pandas unavailable to read the parquet: {e}"}
 
     try:
-        inst = pd.read_parquet(instruction_parquet)
+        inst = pd.concat([pd.read_parquet(p) for p in instruction_parquets], ignore_index=True)
     except Exception as e:  # noqa: BLE001 -- a broken/short parquet read is evidence too
-        return {"profiled": False, "reason": f"failed to read Instruction.parquet: {e}"}
+        return {"profiled": False, "reason": f"failed to read {instruction_parquets}: {e}"}
 
     matmul = inst[inst["opcode"] == "MATMUL"] if "opcode" in inst.columns else inst.iloc[0:0]
     if matmul.empty:
