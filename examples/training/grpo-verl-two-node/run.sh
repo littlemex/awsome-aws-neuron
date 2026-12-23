@@ -3,6 +3,9 @@
 # see ../../common/run_example.py.
 #   ./run.sh
 #   KUBE_CONTEXT, NAMESPACE, RESULT_DIR, KEEP=1 and ALLOW_DIRTY=1 are optional
+#   MODEL_HF_REPO, MODEL_REVISION and GRPO_BUCKET_MB are optional too, to run the same two-node
+#   setup with a different model (setup.sh's own Qwen3-0.6B pin otherwise) or weight-sync bucket
+#   size (actor_rollout_ref.rollout.checkpoint_engine.update_weights_bucket_megabytes, 64 otherwise)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -23,4 +26,5 @@ exec python3 ../../common/run_example.py \
   --file grpo_two_node_result.py --file efa_iface.sh --file hw_counters.sh \
   --file patches/verl-hardware-plugin-sampler.patch \
   --placeholder GRPO_TWO_NODE_SSH_PRIVATE_KEY_B64 --placeholder GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64 \
+  --pass-env MODEL_HF_REPO --pass-env MODEL_REVISION --pass-env GRPO_BUCKET_MB \
   --timeout 7500

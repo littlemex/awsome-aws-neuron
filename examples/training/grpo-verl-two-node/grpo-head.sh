@@ -111,9 +111,13 @@ cd "$RUN_DIR"
 #   with address=auto joins the cluster the "ray start" calls above already sized (--num-cpus=16 on
 #   each pod); Ray refuses num_cpus/num_gpus together with an existing-cluster address.
 GRPO_STEPS=2
+# GRPO_BUCKET_MB (optional, set by run.sh's --pass-env): overrides the weight-sync bucket size for
+# a bucket-size sensitivity run, instead of neuron_gsm8k.yaml's own 64.
+bucket_override=()
+[ -n "${GRPO_BUCKET_MB:-}" ] && bucket_override=("actor_rollout_ref.rollout.checkpoint_engine.update_weights_bucket_megabytes=${GRPO_BUCKET_MB}")
 "$VERL_NEURON_PYTHON" -m verl.trainer.main_ppo \
     --config-path "$CONFIG_PATH" --config-name "$CONFIG_NAME" \
-    trainer.default_local_dir="$RUN_DIR/checkpoints" "${public_overrides[@]}" \
+    trainer.default_local_dir="$RUN_DIR/checkpoints" "${public_overrides[@]}" "${bucket_override[@]}" \
     "++ray_kwargs.ray_init.address=auto" 2>&1 | tee "$RUN_DIR/train.log"
 status=${PIPESTATUS[0]}
 
