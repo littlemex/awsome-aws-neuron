@@ -37,8 +37,11 @@ GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64=$(base64 <"$key_dir/id_ed25519.pub" | tr -d '\n
 # of that name in patches/, to compare the per-phase timing before and after each fix.
 : "${GRPO_TIMING_VARIANT:=timing}"
 # GRPO_ROLLOUT_OVERRIDES (optional): space-separated extra Hydra overrides for a one-setting-at-a-
-# time rollout/vLLM config sweep; empty by default (neuron_gsm8k.yaml's own values).
-: "${GRPO_ROLLOUT_OVERRIDES:=}"
+# time rollout/vLLM config sweep; a single space (not the empty string: run_example.py's
+# --placeholder requires the environment variable it substitutes to be set to a truthy value, and
+# bash's "read -a" below still parses a lone space into zero words) by default, i.e.
+# neuron_gsm8k.yaml's own values with nothing added.
+: "${GRPO_ROLLOUT_OVERRIDES:= }"
 export GRPO_MODEL_HF_REPO_VALUE=$MODEL_HF_REPO GRPO_MODEL_REVISION_VALUE=$MODEL_REVISION \
   GRPO_BUCKET_MB_VALUE=$GRPO_BUCKET_MB GRPO_TIMING_VARIANT_VALUE=$GRPO_TIMING_VARIANT \
   GRPO_ROLLOUT_OVERRIDES_VALUE=$GRPO_ROLLOUT_OVERRIDES
