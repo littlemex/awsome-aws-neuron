@@ -9,7 +9,14 @@ set -uo pipefail
 mkdir -p ~/.ssh /var/run/sshd
 install -m 600 /etc/nccom-test-ssh/id_ed25519.pub ~/.ssh/authorized_keys
 ssh-keygen -A >/dev/null 2>&1
-/usr/sbin/sshd -D &
+# mpirun starts the remote rank over SSH, and an SSH session does not inherit the container's
+# environment (PATH, LD_LIBRARY_PATH of the Neuron and EFA libraries, the pod's NODE_NAME). Hand the
+# container's environment to every session through ~/.ssh/environment, and record the node name.
+env | grep -E '^[A-Za-z_][A-Za-z0-9_]*=' | grep -vE '^(HOME|PWD|SHLVL|_|HOSTNAME|TERM)=' > ~/.ssh/environment
+echo "FI_PROVIDER=efa" >> ~/.ssh/environment
+echo "FI_EFA_ENABLE_SHM_TRANSFER=0" >> ~/.ssh/environment
+echo "$NODE_NAME" > /tmp/node-name
+/usr/sbin/sshd -D -o PermitUserEnvironment=yes &
 sshd_pid=$!
 echo "[WORKER] sshd started (pid $sshd_pid) on $NODE_NAME; waiting up to ${NCCOM_TEST_WORKER_TIMEOUT:-1700}s for the launcher"
 

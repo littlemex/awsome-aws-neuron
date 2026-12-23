@@ -32,7 +32,7 @@ until "${SSH[@]}" "$WORKER_HOST" true 2>/dev/null; do
 done
 
 LAUNCHER_NODE=${NODE_NAME:-}
-WORKER_NODE=$("${SSH[@]}" "$WORKER_HOST" 'echo $NODE_NAME' 2>/dev/null || true)
+WORKER_NODE=$("${SSH[@]}" "$WORKER_HOST" 'cat /tmp/node-name' 2>/dev/null || true)
 
 LAUNCHER_IBDEV=$(bash "$HERE/efa_iface.sh" | head -1)
 WORKER_IBDEV=$("${SSH[@]}" "$WORKER_HOST" "bash $HERE/efa_iface.sh" 2>/dev/null | head -1 || true)
@@ -52,6 +52,13 @@ nccom-test -r "$WORLD_SIZE" -N 2 -b "$MINBYTES" -e "$MAXBYTES" -f "$STEPFACTOR" 
   >"$WORK/nccom-test.log" 2>&1
 status=$?
 cat "$WORK/nccom-test.log"
+if [ "$status" -ne 0 ]; then
+  # nccom-test keeps the reason of a failed size in its own log files; print them, since they are
+  # gone with the pod.
+  for f in $(ls -t /tmp/nccom_test_log_*.log 2>/dev/null | head -2); do
+    echo "===== $f"; tail -60 "$f"
+  done
+fi
 
 LAUNCHER_AFTER=$([ -n "$LAUNCHER_IBDEV" ] && bash "$HERE/hw_counters.sh" "$LAUNCHER_IBDEV" || true)
 WORKER_AFTER=$([ -n "$WORKER_IBDEV" ] && "${SSH[@]}" "$WORKER_HOST" "bash $HERE/hw_counters.sh $WORKER_IBDEV" 2>/dev/null || true)
