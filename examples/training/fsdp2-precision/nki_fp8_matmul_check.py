@@ -231,7 +231,14 @@ def profile_matmul_instruction_dtype(neff_path: str, profile_dir: str, display_n
     instruction_parquet = os.path.join(data_path, "profiles", "global", f"{display_name}@latest",
                                         "Instruction.parquet")
     if not os.path.exists(instruction_parquet):
-        return {"profiled": False, "reason": f"no Instruction.parquet at {instruction_parquet} after ingest"}
+        # Two real runs (exec=1 and exec=2) both ingested with returncode 0 but produced no
+        # Instruction.parquet -- list what ingest actually wrote (and its own stdout, discarded
+        # above on success) so the next fix targets the real cause instead of guessing again.
+        tree = sorted(glob.glob(os.path.join(data_path, "**", "*"), recursive=True))[:200]
+        return {"profiled": False,
+                "reason": f"no Instruction.parquet at {instruction_parquet} after ingest; "
+                          f"view --ingest-only stdout={view.stdout[:1500]!r}; "
+                          f"files actually under data_path={tree}"}
 
     try:
         import pandas as pd
