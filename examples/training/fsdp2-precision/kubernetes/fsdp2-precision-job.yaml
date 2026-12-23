@@ -33,15 +33,16 @@ spec:
           args:
             - |
               set -euo pipefail
-              # Installs only transformers (pinned, matching the sibling grpo-* examples'
-              # requirements.txt). Does NOT install torchao: the DLC already ships it as the
-              # Neuron fork torchao-neuron (the one with the trn3-gated `neuron::` ops), and
-              # installing public PyPI torchao would shadow that fork and change what this
-              # example measures.
-              pip install --no-input --quiet transformers==5.27.1
+              # Installs transformers (pinned, matching the sibling grpo-* examples'
+              # requirements.txt) and pandas/pyarrow (to read neuron-explorer's Instruction
+              # parquet table for the NKI matmul instruction-level dtype check). Does NOT install
+              # torchao: the DLC already ships it as the Neuron fork torchao-neuron (the one with
+              # the trn3-gated `neuron::` ops), and installing public PyPI torchao would shadow
+              # that fork and change what this example measures.
+              pip install --no-input --quiet transformers==5.27.1 pandas pyarrow
               pip list 2>/dev/null | grep -iE '^(torch|torch-neuronx|torchao|torchao-neuron|transformers) '
               torchrun --nproc_per_node=4 /opt/fsdp2/fsdp2_precision.py --steps 5 --result-file /work/fsdp2-result.json
-              python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json
+              python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json --profile --profile-root /work/nki-profile
               python3 /opt/fsdp2/merge_results.py /work/fsdp2-result.json /work/matmul-result.json /work/result.json
               python3 /opt/fsdp2/result_line.py /work/result.json /opt/fsdp2
           resources:

@@ -7,26 +7,60 @@ is gated in Python by a platform-target string check (`torch_neuronx.utils.get_p
 those paths says a library chose not to try, not that the hardware refused. This script skips
 that gate and asks the compiler and the Tensor Engine directly: compile and run one
 `nisa.nc_matmul` whose operands are `float8_e4m3`/`float8_e4m3fn`/`float8_e5m2` NKI tiles.
-Passing plain `numpy` arrays to a `@nki.jit` kernel (rather than `torch.Tensor`s) makes it
-"compile[] and execute[] [a] standalone kernel, without a framework" (its own docstring) on
-whatever NeuronDevice this pod actually has -- not the `mode="simulation"` the NKI ISA test
-suite uses in CI, and not routed through `torchao`/`torch_neuronx` at all.
 
-  python3 nki_fp8_matmul_check.py --result-file /work/matmul-result.json
+Written per AWS's own `neuron-agentic-development` skills (`aws-neuron/neuron-agentic-development`
+@dfdd033, SDK 2.34): `neuron-nki-docs`'s `api-nki-isa-tensor.md` documents `nc_matmul`'s basic
+(non-`double_row`) input dtypes as `float8_e4m3/float8_e5m2/bfloat16/float16/tfloat32/float32`,
+noting `float8_e4m3fn` (the OCP variant) is added only "Starting NeuronCore-v4" (trn3) -- so on
+this trn2 (NeuronCore-v3) chip, `float8_e4m3`/`float8_e5m2` are expected to run and `float8_e4m3fn`
+is expected to fail, and that failure is the hardware/compiler agreeing with its own published
+dtype table, not evidence against trn2 FP8 support. `nc_matmul` also has an FP8-only
+`perf_mode=matmul_perf_mode.double_row` ("FP8 double performance mode") exclusive to trn2/trn3 --
+this script does not exercise it, since the basic mode is enough to answer "does trn2 run an FP8
+matmul at all".
+
+`neuron-nki-writing`'s own `nki.execute` example is followed for running a `@nki.jit` kernel on
+`numpy` inputs: `nki.execute(kernel, *args)`, which "[c]ompiles ... into a NEFF ... and executes
+it on hardware" directly, without a framework -- not the `mode="simulation"` the NKI ISA test
+suite uses in CI, and not routed through `torchao`/`torch_neuronx` at all. Casting a loaded fp32
+tile to the float8 dtype follows `nki.api.shared.md`'s "Type Casting" section: `nisa.tensor_copy`
+performs the cast through an implicit fp32 intermediate when `src`/`dst` dtypes differ --
+`NkiTensor` has no `.astype()` method (an earlier version of this script tried that and got
+`AttributeError: 'NkiTensor' object has no attribute 'astype'` on the real run).
+
+With `--profile`, every dtype that runs is also profiled per `neuron-nki-profiling` +
+`neuron-nki-profile-querying` + `neuron-explorer-profile-schema`: `NEURON_RT_INSPECT_*` env vars
+make the runtime dump the NEFF; `neuron-explorer capture` replays it and records an NTFF trace;
+`neuron-explorer view --ingest-only` ingests both into the `Instruction` parquet table, whose
+`src1_dtype`/`src2_dtype` columns are, per the schema (`neuron-explorer view
+--show-profile-schema`), "decoded from [the] instruction's ISA representation" of the compiled
+MATMUL instruction's stationary/moving operands -- i.e. the dtype the Tensor Engine's own
+instruction encoding says it multiplied in, one level below the StableHLO this example's other
+evidence (`fsdp2_precision.py`'s `_capture_dispatch_debug_log`) reaches. If this instruction-level
+step fails or the table doesn't have the rows, that is recorded explicitly rather than assumed.
+
+  python3 nki_fp8_matmul_check.py --result-file /work/matmul-result.json --profile
 """
 
 import argparse
+import glob
 import json
 import os
+import subprocess
+import sys
 import time
 
 import numpy as np
 
+NEFF_GLOB_EXCLUDE = "neffs"  # the runtime's own barrier_*.neff lives under an "neffs/" subdir
 
-def run_matmul(float8_dtype_name: str, m: int, k: int, n: int):
+
+def run_matmul(float8_dtype_name: str, m: int, k: int, n: int, output_dir: str = None):
     """Compiles and runs one (m, k) @ (k, n) matmul on real trn2 hardware with `lhs`/`rhs`
-    cast to `float8_dtype_name` NKI tiles, PSUM accumulation in fp32. Returns
-    (max_abs_error_vs_fp32_reference, relative_error, seconds, device_name)."""
+    cast to `float8_dtype_name` NKI tiles, PSUM accumulation in fp32. Returns a dict with
+    `ran`, `max_abs_error`, `mean_rel_error`, `seconds`, `shape`, and (if `output_dir` was set
+    and the run succeeded) `neff_path` -- the NEFF this run's kernel compiled to, for `--profile`
+    to hand to `neuron-explorer` afterward."""
     import nki
     import nki.isa as nisa
     import nki.language as nl
@@ -34,15 +68,18 @@ def run_matmul(float8_dtype_name: str, m: int, k: int, n: int):
     float8_dtype = {"float8_e4m3": nl.float8_e4m3, "float8_e4m3fn": nl.float8_e4m3fn,
                      "float8_e5m2": nl.float8_e5m2}[float8_dtype_name]
 
-    # Numpy inputs make nki.jit compile and run a standalone kernel directly on whatever
-    # NeuronDevice this pod has (the "without a framework" path in nki.jit's own docstring);
-    # NEURON_PLATFORM_TARGET_OVERRIDE (not a nki.jit kwarg in this SDK) would force a target,
-    # but running on an actual trn2.3xlarge already resolves to "trn2" without it.
     @nki.jit
     def fp8_matmul_kernel(lhs_hbm, rhs_hbm):
         out = nl.ndarray([m, n], dtype=nl.float32, buffer=nl.shared_hbm)
-        lhs = nl.load(lhs_hbm).astype(float8_dtype)
-        rhs = nl.load(rhs_hbm).astype(float8_dtype)
+        lhs_fp32 = nl.load(lhs_hbm)
+        rhs_fp32 = nl.load(rhs_hbm)
+        # Cast through nisa.tensor_copy (nki.api.shared.md "Type Casting"): the engine casts
+        # fp32 -> float8_dtype via an implicit fp32 intermediate because dst's declared dtype
+        # differs from src's. NkiTensor has no .astype(); this is the documented way to cast.
+        lhs = nl.ndarray(lhs_fp32.shape, dtype=float8_dtype, buffer=nl.sbuf)
+        rhs = nl.ndarray(rhs_fp32.shape, dtype=float8_dtype, buffer=nl.sbuf)
+        nisa.tensor_copy(lhs, lhs_fp32)
+        nisa.tensor_copy(rhs, rhs_fp32)
         psum = nisa.nc_matmul(lhs, rhs)
         nl.store(out, value=psum)
         return out
@@ -55,13 +92,82 @@ def run_matmul(float8_dtype_name: str, m: int, k: int, n: int):
     rhs = (rng.standard_normal((k, n), dtype=np.float32) * 0.5)
 
     t0 = time.time()
-    out = np.asarray(fp8_matmul_kernel(lhs, rhs))
+    # nki.execute(kernel, *args): the documented entry point for running a @nki.jit kernel on
+    # numpy inputs (nki-docs api-nki-tools.md) -- specializes it into a NEFF and executes it on
+    # hardware, same effect as calling the decorated function directly but the written form this
+    # example's two authoring skills (neuron-nki-writing, neuron-nki-docs) both show.
+    out = np.asarray(nki.execute(fp8_matmul_kernel, lhs, rhs))
     seconds = time.time() - t0
 
     ref = lhs.astype(np.float32).T @ rhs.astype(np.float32)
     err = np.abs(out - ref)
     rel = (err / (np.abs(ref) + 1e-3)).mean()
-    return float(err.max()), float(rel), seconds, out.shape
+    result = {"ran": True, "max_abs_error": float(err.max()), "mean_rel_error": float(rel),
+              "seconds": round(seconds, 3), "shape": list(out.shape)}
+    if output_dir:
+        neffs = [p for p in glob.glob(os.path.join(output_dir, "**", "neff_*.neff"), recursive=True)
+                 if NEFF_GLOB_EXCLUDE not in p]
+        result["neff_path"] = max(neffs, key=os.path.getmtime) if neffs else None
+    return result
+
+
+def profile_matmul_instruction_dtype(neff_path: str, profile_dir: str, display_name: str) -> dict:
+    """Runs the neuron-nki-profiling + neuron-nki-profile-querying workflow on one NEFF: capture
+    an NTFF trace with `neuron-explorer capture`, ingest both into parquet with `neuron-explorer
+    view --ingest-only`, then read the `Instruction` table's MATMUL rows. `src1_dtype`/
+    `src2_dtype` (per `neuron-explorer view --show-profile-schema`: "decoded from [the]
+    instruction's ISA representation", stationary/moving operand respectively) are the
+    instruction-level dtype evidence -- what the compiled MATMUL instruction's own encoding says,
+    not what any Python-level wrapper or StableHLO text claims. Every step that can fail (the
+    `neuron-explorer` CLI, an empty/missing table, pandas/pyarrow being unavailable) is caught and
+    turned into an explicit `profiled: False` + `reason`, never silently treated as confirmation."""
+    os.makedirs(profile_dir, exist_ok=True)
+    ntff_path = os.path.join(profile_dir, "profile.ntff")
+
+    def run(cmd, **kw):
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=180, **kw)
+
+    cap = run(["neuron-explorer", "capture", "-n", neff_path, "-s", ntff_path,
+               "--profile-nth-exec=1", "--enable-dge-notifs"])
+    if cap.returncode != 0:
+        return {"profiled": False, "reason": f"neuron-explorer capture failed: {cap.stderr[-800:]}"}
+    ntffs = sorted(glob.glob(os.path.join(profile_dir, "*.ntff")), key=os.path.getmtime)
+    if not ntffs:
+        return {"profiled": False, "reason": "capture reported success but wrote no .ntff file"}
+    ntff_path = ntffs[-1]
+
+    data_path = os.path.join(profile_dir, "ne-data")
+    view = run(["neuron-explorer", "view", "-n", neff_path, "-s", ntff_path,
+                "--data-path", data_path, "--display-name", display_name, "--ingest-only"])
+    if view.returncode != 0:
+        return {"profiled": False, "reason": f"neuron-explorer view --ingest-only failed: {view.stderr[-800:]}"}
+
+    instruction_parquet = os.path.join(data_path, "profiles", "global", f"{display_name}@latest",
+                                        "Instruction.parquet")
+    if not os.path.exists(instruction_parquet):
+        return {"profiled": False, "reason": f"no Instruction.parquet at {instruction_parquet} after ingest"}
+
+    try:
+        import pandas as pd
+    except ImportError as e:
+        return {"profiled": False, "reason": f"pandas unavailable to read the parquet: {e}"}
+
+    try:
+        inst = pd.read_parquet(instruction_parquet)
+    except Exception as e:  # noqa: BLE001 -- a broken/short parquet read is evidence too
+        return {"profiled": False, "reason": f"failed to read Instruction.parquet: {e}"}
+
+    matmul = inst[inst["opcode"] == "MATMUL"] if "opcode" in inst.columns else inst.iloc[0:0]
+    if matmul.empty:
+        return {"profiled": True, "matmul_instruction_count": 0,
+                "reason": "ingested successfully but the Instruction table has no MATMUL rows"}
+    dtype_pairs = (matmul[["src1_dtype", "src2_dtype"]].astype(str).value_counts().reset_index()
+                   if {"src1_dtype", "src2_dtype"}.issubset(matmul.columns) else None)
+    return {"profiled": True, "matmul_instruction_count": int(len(matmul)),
+            "src1_src2_dtype_counts": (dtype_pairs.to_dict("records") if dtype_pairs is not None
+                                        else None),
+            "reason": None if dtype_pairs is not None else
+            "MATMUL rows exist but src1_dtype/src2_dtype columns are absent in this schema version"}
 
 
 def main() -> None:
@@ -70,18 +176,38 @@ def main() -> None:
     p.add_argument("--k", type=int, default=128)
     p.add_argument("--n", type=int, default=512)
     p.add_argument("--result-file", default=os.environ.get("RL_RESULT_FILE", ""))
+    p.add_argument("--profile", action="store_true",
+                    help="also capture an NTFF per successful dtype and read the MATMUL "
+                         "instruction's own src1_dtype/src2_dtype out of neuron-explorer's "
+                         "Instruction parquet table")
+    p.add_argument("--profile-root", default="/work/nki-profile")
     a = p.parse_args()
 
     results = {}
     for dtype_name in ("float8_e4m3", "float8_e4m3fn", "float8_e5m2"):
+        output_dir = os.path.join(a.profile_root, dtype_name, "neff-output") if a.profile else None
+        if output_dir:
+            os.makedirs(output_dir, exist_ok=True)
+            os.environ["NEURON_RT_INSPECT_ENABLE"] = "1"
+            os.environ["NEURON_RT_INSPECT_DEVICE_PROFILE"] = "1"
+            os.environ["NEURON_RT_INSPECT_OUTPUT_DIR"] = output_dir
         print(f"[MATMUL] compiling+running nc_matmul({a.m}x{a.k} @ {a.k}x{a.n}) as {dtype_name} "
               f"on this pod's real NeuronDevice ...", flush=True)
         try:
-            max_err, rel_err, seconds, shape = run_matmul(dtype_name, a.m, a.k, a.n)
-            print(f"[MATMUL] {dtype_name}: ran, output {shape}, max_abs_err={max_err:.4f} "
-                  f"mean_rel_err={rel_err:.4f} seconds={seconds:.2f}", flush=True)
-            results[dtype_name] = {"ran": True, "max_abs_error": max_err, "mean_rel_error": rel_err,
-                                    "seconds": round(seconds, 3)}
+            result = run_matmul(dtype_name, a.m, a.k, a.n, output_dir=output_dir)
+            print(f"[MATMUL] {dtype_name}: ran, output {result['shape']}, "
+                  f"max_abs_err={result['max_abs_error']:.4f} mean_rel_err={result['mean_rel_error']:.4f} "
+                  f"seconds={result['seconds']:.2f}", flush=True)
+            if a.profile and result.get("neff_path"):
+                print(f"[MATMUL] {dtype_name}: profiling NEFF {result['neff_path']} ...", flush=True)
+                result["instruction_level_evidence"] = profile_matmul_instruction_dtype(
+                    result["neff_path"], os.path.join(a.profile_root, dtype_name, "profile"), dtype_name)
+                print(f"[MATMUL] {dtype_name}: instruction_level_evidence="
+                      f"{result['instruction_level_evidence']}", flush=True)
+            elif a.profile:
+                result["instruction_level_evidence"] = {"profiled": False,
+                                                          "reason": "no NEFF found under NEURON_RT_INSPECT_OUTPUT_DIR"}
+            results[dtype_name] = result
         except Exception as e:  # noqa: BLE001 -- the exception is the evidence for this dtype
             print(f"[MATMUL] {dtype_name}: raised {type(e).__name__}: {e}", flush=True)
             results[dtype_name] = {"ran": False, "error_type": type(e).__name__, "error_message": str(e)[:2000]}
@@ -92,11 +218,17 @@ def main() -> None:
             platform_target = torch_neuronx.utils.get_platform_target()
         except Exception:  # noqa: BLE001 -- best-effort; absence does not invalidate the matmul result
             platform_target = "unknown"
+        instr_evidence = {k: v.get("instruction_level_evidence") for k, v in results.items()
+                           if v.get("instruction_level_evidence") is not None}
         out = {"platform_target": platform_target, "shape": {"m": a.m, "k": a.k, "n": a.n}, "dtypes": results,
-               "checks": {"any_fp8_dtype_ran_on_trn2": any(r.get("ran") for r in results.values())}}
+               "checks": {"any_fp8_dtype_ran_on_trn2": any(r.get("ran") for r in results.values()),
+                          "profiling_requested": a.profile,
+                          "any_dtype_got_instruction_level_evidence": any(
+                              v.get("profiled") and v.get("src1_src2_dtype_counts") for v in instr_evidence.values())
+                          if a.profile else None}}
         with open(a.result_file, "w") as f:
             json.dump(out, f)
-    print("[DONE] nki_fp8_matmul_check finished every dtype")
+    print("[DONE] nki_fp8_matmul_check finished every dtype", flush=True)
 
 
 if __name__ == "__main__":

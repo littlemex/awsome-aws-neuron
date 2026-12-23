@@ -20,14 +20,27 @@ ran or raised. Only rank 0 writes the result file; every rank prints its own [MO
 
 For a mode that does run, "it ran" is not by itself proof the matmul itself executed in float8
 instead of some earlier gate silently upcasting the tensors back to bf16/fp32 before the device
-ever sees them. Step 0 of every mode runs under a `TorchDispatchMode` (`_Fp8OpCapture`) that
-records the actual dtype of every Tensor argument passed into any op whose name matches
-`scaled_mm`/`fp8`/`mx` -- i.e. the tensors as they are at the point of dispatch to the device,
-not as torchao's Python wrapper classes merely claim them to be. `bf16`/`fp32-master` must show
-zero such calls (the negative control); `float8`/`mxfp8`/`mxfp8-neuron`, if they run at all,
-must show at least one, with float8 dtypes in `arg_dtypes`. This is op-dispatch-level evidence,
-not a raw NEFF/HLO dump -- the native "neuron" backend this script uses runs eagerly (no lazy
-graph to inspect), so there is no separate compiler IR artifact to pull dtype information from.
+ever sees them. Two independent layers of evidence are captured for step 0 of every mode:
+
+  1. `_Fp8OpCapture`, a `TorchDispatchMode`, records the dtype of every Tensor argument passed
+     into any op whose name matches `scaled_mm`/`fp8`/`mx` at the point of dispatch -- PyTorch's
+     own op-level view, not what torchao's wrapper classes merely claim.
+  2. `torch_neuronx`'s own C++ dispatcher (`torch_neuronx/csrc/core/dispatch/NeuronDispatcher.cpp`,
+     `DispatchCore`) optionally logs the StableHLO text AND the dtype of every filtered input /
+     exec output tensor for every op it actually sends to the device, gated by the env var
+     `TORCH_NEURONX_DISPATCH_DEBUG=1` (set below, before `torch_neuronx` is imported). This is
+     compiler/runtime-level evidence from inside the framework that lowers ops onto the chip, not
+     just a Python-side observation -- it is what `aten::_scaled_mm`'s dtype actually was when the
+     dispatcher itself prepared it for execution. `_capture_dispatch_debug_log` redirects the
+     process's real fd 1 (where this C++ logging writes via `std::cout`, which a Python-level
+     `sys.stdout` capture would miss) to a temp file for exactly the span of one step's
+     forward+backward, then greps it for `_scaled_mm` lines.
+
+`bf16`/`fp32-master` must show zero matches in both layers (the negative control); `float8`/
+`mxfp8`/`mxfp8-neuron`, if they run at all, must show float8 dtypes in both. If the dispatcher
+never logs a `_scaled_mm` line at all (e.g. this SDK version's build does not compile in that
+log statement, or the op never reaches `DispatchCore`), this script records that explicitly --
+it does not claim confirmation it could not get.
 
   torchrun --nproc_per_node=4 fsdp2_precision.py --steps 5 --result-file /work/result.json
 """
@@ -36,6 +49,8 @@ import argparse
 import contextlib
 import json
 import os
+import re
+import sys
 import time
 import traceback
 
@@ -77,6 +92,52 @@ class _Fp8OpCapture(TorchDispatchMode):
                     flat.append(str(x.dtype))
             self.calls.append({"op": name, "arg_dtypes": flat})
         return out
+
+
+_SCALED_MM_LINE = re.compile(r"_scaled_mm")
+_FLOAT8_DTYPE_TOKEN = re.compile(r"Float8_e[45]m[23]\w*", re.IGNORECASE)
+
+
+@contextlib.contextmanager
+def _capture_dispatch_debug_log(path: str):
+    """Redirects this process's real fd 1 to `path` for the duration of the block, then restores
+    it. `torch_neuronx`'s C++ dispatcher writes its `TORCH_NEURONX_DISPATCH_DEBUG` lines via
+    `std::cout`, which only an fd-level redirect catches -- `contextlib.redirect_stdout` only
+    swaps Python's `sys.stdout` object and would miss them entirely."""
+    sys.stdout.flush()
+    saved_fd = os.dup(1)
+    fh = open(path, "w")
+    os.dup2(fh.fileno(), 1)
+    try:
+        yield
+    finally:
+        sys.stdout.flush()
+        os.dup2(saved_fd, 1)
+        os.close(saved_fd)
+        fh.close()
+
+
+def _extract_scaled_mm_evidence(path: str, max_lines: int = 20) -> dict:
+    """Greps a dispatch-debug log for `_scaled_mm` lines (the native fp8 matmul op's own
+    dispatch-level log, from `torch_neuronx`'s `DispatchCore`/`LogTensors`/`DowncastArgs`) and
+    reports whether any of them names a float8 dtype. Reports explicitly, rather than silently
+    returning an empty result, when the file never got any such line at all -- that distinction
+    (no matching op vs. the op ran with a dtype we didn't expect) matters for the conclusion."""
+    matched = []
+    fp8_seen = False
+    saw_file = os.path.exists(path)
+    if saw_file:
+        with open(path, errors="replace") as f:
+            for line in f:
+                if _SCALED_MM_LINE.search(line):
+                    matched.append(line.strip()[:400])
+                    if _FLOAT8_DTYPE_TOKEN.search(line):
+                        fp8_seen = True
+                    if len(matched) >= max_lines:
+                        break
+    return {"env": "TORCH_NEURONX_DISPATCH_DEBUG=1", "log_file_existed": saw_file,
+            "matched_scaled_mm_line_count": len(matched), "sample_lines": matched,
+            "a_matched_line_names_a_float8_dtype": fp8_seen}
 
 
 def log(rank: int, msg: str) -> None:
@@ -147,10 +208,11 @@ def fsdp2_wrap(model: nn.Module, mesh, param_dtype):
     return model
 
 
-def one_step(model, opt, ids, labels, capture_fp8_ops: bool = False):
+def one_step(model, opt, ids, labels, capture_fp8_ops: bool = False, dispatch_log_path: str = None):
     t0 = time.time()
     cap = _Fp8OpCapture() if capture_fp8_ops else contextlib.nullcontext()
-    with cap:
+    fdcap = _capture_dispatch_debug_log(dispatch_log_path) if dispatch_log_path else contextlib.nullcontext()
+    with cap, fdcap:
         out = model(input_ids=ids, labels=labels)
         loss = out.loss
         loss.backward()
@@ -166,6 +228,8 @@ def one_step(model, opt, ids, labels, capture_fp8_ops: bool = False):
               "step_seconds": round(time.time() - t0, 3)}
     if capture_fp8_ops:
         result["fp8_op_evidence"] = cap.calls
+    if dispatch_log_path:
+        result["dispatch_debug_evidence"] = _extract_scaled_mm_evidence(dispatch_log_path)
     return result
 
 
@@ -196,7 +260,11 @@ def run_mode(mode: str, rank: int, world: int, mesh, dev, a) -> dict:
             ids = torch.randint(0, a.vocab, (a.batch, a.seqlen), device=dev)
             labels = ids.clone()
             # Only step 0 pays for dispatch capture -- it's the evidence step, not a timing one.
-            steps.append(one_step(model, opt, ids, labels, capture_fp8_ops=(step == 0)))
+            # Only rank 0's dispatch log is kept (every rank runs the identical op sequence on
+            # its own shard, so one rank's log is representative; capturing all 4 would just be
+            # four copies of the same evidence).
+            dlog = f"/tmp/dispatch-{mode}.log" if (step == 0 and rank == 0) else None
+            steps.append(one_step(model, opt, ids, labels, capture_fp8_ops=(step == 0), dispatch_log_path=dlog))
             log(rank, f"{mode} step {step}: {steps[-1]}")
         dist.barrier()
         fp8_ops_seen = steps[0].get("fp8_op_evidence", [])
@@ -204,7 +272,8 @@ def run_mode(mode: str, rank: int, world: int, mesh, dev, a) -> dict:
                 "gradient_nonzero": all(s["grad_norm"] > 0 for s in steps),
                 "weights_moved": all(s["max_param_change"] > 0 for s in steps),
                 "fp8_op_evidence": fp8_ops_seen,
-                "fp8_op_dispatched": len(fp8_ops_seen) > 0}
+                "fp8_op_dispatched": len(fp8_ops_seen) > 0,
+                "dispatch_debug_evidence": steps[0].get("dispatch_debug_evidence")}
     except Exception as e:  # noqa: BLE001 -- the exception itself is the evidence for this mode
         tb = traceback.format_exc()
         neuron_frames = [l for l in tb.splitlines() if "site-packages" in l and
@@ -242,6 +311,12 @@ def main() -> None:
     given = os.environ.get("NEURON_RT_VISIBLE_CORES")
     first_core = given.split(",")[0].split("-")[0] if given else "0"
     os.environ["NEURON_RT_VISIBLE_CORES"] = str(int(first_core) + local_rank)
+    # Turns on torch_neuronx's own C++ dispatcher's per-op debug logging (StableHLO text + the
+    # dtype of every filtered input/exec output tensor, via std::cout) -- this is the compiler
+    # /runtime-level fp8 evidence `_capture_dispatch_debug_log` later greps out of fd 1. Read
+    # once at the C++ logger's static init, so it must be set before `torch_neuronx` is imported
+    # and cannot be toggled per-mode afterward; it is cheap enough for this tiny model.
+    os.environ.setdefault("TORCH_NEURONX_DISPATCH_DEBUG", "1")
 
     import torch_neuronx  # noqa: F401  (registers the "neuron" device and c10d backend)
 
@@ -264,6 +339,12 @@ def main() -> None:
         no_fp8_modes = [m for m in ("bf16", "fp32-master") if results.get(m, {}).get("ran")]
         no_fp8_clean = all(not results[m].get("fp8_op_dispatched") for m in no_fp8_modes)
         fp8_modes = [m for m in ("float8", "mxfp8", "mxfp8-neuron") if results.get(m, {}).get("ran")]
+
+        def dispatch_log(m):
+            return (results.get(m, {}) or {}).get("dispatch_debug_evidence") or {}
+
+        dispatch_log_ever_matched = any(dispatch_log(m).get("matched_scaled_mm_line_count", 0) > 0
+                                         for m in a.modes.split(","))
         out = {"device": str(dev), "backend": backend, "world_size": world, "modes": results,
                "checks": {"device_is_neuron": str(dev).startswith("neuron"),
                           "every_mode_attempted": all(m in results for m in a.modes.split(",")),
@@ -271,7 +352,15 @@ def main() -> None:
                           "bf16_weights_moved": results.get("bf16", {}).get("weights_moved") is True,
                           "fp8_dispatch_capture_negative_control_clean": no_fp8_clean,
                           "any_fp8_mode_ran_and_dispatched_fp8_op": any(
-                              results[m].get("fp8_op_dispatched") for m in fp8_modes)}}
+                              results[m].get("fp8_op_dispatched") for m in fp8_modes),
+                          # Whether torch_neuronx's own C++ dispatcher ever logged a _scaled_mm
+                          # line at all in this SDK build -- if this is false for every mode
+                          # (including the fp8 ones), the dispatch-debug-log layer of evidence is
+                          # unavailable here, which this result records rather than hides.
+                          "dispatch_debug_log_observed_any_scaled_mm_call": dispatch_log_ever_matched,
+                          "fp8_modes_dispatch_log_shows_float8_dtype": {
+                              m: dispatch_log(m).get("a_matched_line_names_a_float8_dtype", False)
+                              for m in fp8_modes}}}
         with open(a.result_file, "w") as f:
             json.dump(out, f)
     dist.barrier()
