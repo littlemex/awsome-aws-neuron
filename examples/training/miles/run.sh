@@ -2,7 +2,7 @@
 # Runs this example on the current kubectl context and writes grpo-miles-result.json; see ../../common/run_example.py.
 #   MILES_NEURON_IMAGE=<image built as the README describes> ./run.sh
 #   KUBE_CONTEXT, NAMESPACE, RESULT_DIR, KEEP=1 and ALLOW_DIRTY=1 are optional
-#   RECIPE=learn NUM_ROLLOUT=20 LR=3e-6 EVAL_N=100 ./run.sh   a learning run instead of the smoke test (Issue #37)
+#   RECIPE=full NUM_ROLLOUT=20 LR=3e-6 EVAL_N=100 ./run.sh   a learning run instead of the smoke test (Issue #37)
 set -euo pipefail
 cd "$(dirname "$0")"
 exec python3 ../../common/run_example.py --job-file kubernetes/grpo-miles-job.yaml --configmap grpo-miles-launch \

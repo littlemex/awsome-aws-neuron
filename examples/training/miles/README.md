@@ -67,14 +67,14 @@ learning run instead of the smoke test (Issue #37):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RECIPE` | `smoke` | `smoke` (two rollouts, 64 response tokens, `digits_reward.py`) or `learn` (four samples of four prompts per rollout, 256 response tokens, miles' own `--rm-type math` reward graded against the `label` column `prepare_gsm8k.py` writes) |
+| `RECIPE` | `smoke` | `smoke` (two rollouts, 64 response tokens, `digits_reward.py`) or `full` (four samples of four prompts per rollout, 256 response tokens, miles' own `--rm-type math` reward graded against the `label` column `prepare_gsm8k.py` writes) |
 | `NUM_ROLLOUT` | 2 | Rollouts of the active recipe |
 | `LR` | `1e-6` | Learning rate |
 | `EVAL_N` | 0 | GSM8K test rows `gsm8k_eval.py` grades greedily against the sglang-neuron engine before `train` starts and again after it finishes, while the engine is still serving; 0 skips both. Comparing the two files' `fixed_prompt_response` (the first row, generated greedily) also shows whether the engine's served weights changed after a sync (Issue #26) |
 | `EVAL_MAX_NEW` | 256 | Generation length for the evaluation |
 
 ```bash
-RECIPE=learn NUM_ROLLOUT=20 LR=3e-6 EVAL_N=100 ./run.sh
+RECIPE=full NUM_ROLLOUT=20 LR=3e-6 EVAL_N=100 ./run.sh
 ```
 
 The engine compiles its graphs before it reports healthy, and the trainer compiles on its first step, so most of a 30-minute smoke run is compilation. The pod log ends with the rollout metrics, the time of each weight sync, and the last line. Example output; the numbers differ from run to run:
@@ -103,7 +103,7 @@ kubectl delete configmap grpo-miles-launch
 - The Dockerfile clones the trainer's own sglang checkout (`sgl-project/sglang`, branch `sglang-miles`) into `/opt/sglang-miles` and only adds it to `PYTHONPATH`; it never installs that checkout's own dependencies, which at this commit includes `meteorjson` (imported by `sglang/srt/arg_groups/arg_utils.py`, hit as soon as `train.py` parses its arguments). `pip install --quiet meteorjson` before `train` runs installs the one package this needed; built either with `docker build` or with BuildKit, the image is missing the same package the same way, since both build the same Dockerfile.
 - One trn2.3xlarge: the trainer and the engine share one device, two logical cores each. Multi-node and trn2.48xlarge are not covered.
 - The image is referenced by the tag you build; the digest that ran is recorded under `images` in the result file.
-- The `learn` recipe's accuracy and `engine_weights_changed` check come from `gsm8k_eval.py` calling the sglang-neuron engine directly; they do not record the trainer's or the engine's device, since both run inside one pod that holds the whole Neuron device by construction (`resources.limits.aws.amazon.com/neuron: 1`), on the logical cores `NEURON_RT_VISIBLE_CORES` names for each (`0-1` trainer, `2-3` engine).
+- The `full` recipe's accuracy and `engine_weights_changed` check come from `gsm8k_eval.py` calling the sglang-neuron engine directly; they do not record the trainer's or the engine's device, since both run inside one pod that holds the whole Neuron device by construction (`resources.limits.aws.amazon.com/neuron: 1`), on the logical cores `NEURON_RT_VISIBLE_CORES` names for each (`0-1` trainer, `2-3` engine).
 
 ## Verified environment
 
