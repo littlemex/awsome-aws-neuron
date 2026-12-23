@@ -59,7 +59,24 @@ one level below that: `neuron-explorer`'s `Instruction` parquet table's `src1_dt
 `src2_dtype` columns are "decoded from [the] instruction's ISA representation" of the *compiled*
 MATMUL instruction, per `neuron-explorer view --show-profile-schema` -- the dtype the Tensor
 Engine's instruction encoding itself says it multiplied in, not a framework- or compiler-IR-level
-claim. See the Verified environment table for the actual run's numbers.
+claim. On the real run (see Verified environment), this instruction-level check confirmed the
+conclusion at the lowest layer this example reaches:
+
+| dtype tested | `nc_matmul` ran | MATMUL instructions | `src1_dtype` / `src2_dtype` |
+|---|---|---|---|
+| `nl.float8_e4m3` (Trainium-native) | yes | 2 | `fp8e4` / `fp8e4` |
+| `nl.float8_e5m2` | yes | 2 | `fp8e5` / `fp8e5` |
+| `float8_e4m3fn` (OCP) | no -- `AssertionError` before compilation | -- | -- |
+
+So the chain of evidence for `trn2`'s own FP8 matmul, independent of any training framework,
+goes: NKI compiles and runs it (`nc_matmul` executes on real hardware) -> the compiled NEFF's own
+MATMUL instruction, read back out of `neuron-explorer`'s `Instruction` table, is itself encoded
+with `src1_dtype`/`src2_dtype` of `fp8e4`/`fp8e5` -- not promoted to `bf16`/`fp32` anywhere in the
+pipeline. Put together with the "What this found" findings above, the answer to this example's
+opening question is: the `trn2` chip itself multiplies in Trainium-format FP8 (confirmed down to
+the instruction encoding) -- the training paths this example tested (`torch_neuronx`'s
+`_scaled_mm`, torchao's `Float8Linear`/`MXFP8Linear`, Neuron's `MXFP8` kernel) each stop in
+software, at three different layers, before they would reach that same hardware capability.
 
 | File | Purpose |
 |---|---|
@@ -153,10 +170,17 @@ kubectl delete configmap fsdp2-precision-scripts
 - `--profile`'s instruction-level evidence depends on `neuron-explorer capture`/`view` and the
   `Instruction` table's `src1_dtype`/`src2_dtype` columns existing in the installed
   `neuron-explorer` version's schema; if any step of that pipeline fails, the result records
-  `"profiled": false` and why, rather than silently omitting the evidence.
+  `"profiled": false` and why, rather than silently omitting the evidence. On the installed
+  `neuron-explorer 2.34.0.2101-9cbe448`, getting this to produce rows took three real-hardware
+  fixes beyond the basic capture/ingest call: `neuron-explorer capture` cannot run in the same
+  process as the matmul itself (that process's own NKI session holds all 4 logical NeuronCores
+  until it exits), so this is two processes (`--profile` then `--capture-only`), not one;
+  `--profile-nth-exec` must be `2`, not `1` (profiling the first/warmup execution ingests with
+  no error but produces no rows); and this version shards the `Instruction` table into
+  `Instruction_<N>.parquet` files rather than a single `Instruction.parquet`.
 
 ## Verified environment
 
 | Date | Neuron SDK | Instance | Orchestrator | Container | Result | Verified in |
 |---|---|---|---|---|---|---|
-| 2026-12-24 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block, LNC1 (4 ranks) | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | PENDING_FILL | PENDING_FILL |
+| 2026-12-24 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block, LNC1 (4 ranks) | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | `bf16`/`fp32-master` ran; `float8`/`mxfp8`/`mxfp8-neuron` each raised as described above; NKI check ran `float8_e4m3`/`float8_e5m2` with instruction-level `src1_dtype`/`src2_dtype` of `fp8e4`/`fp8e5`, `float8_e4m3fn` rejected pre-compile | commit `86bef05` |
