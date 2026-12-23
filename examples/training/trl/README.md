@@ -47,10 +47,23 @@ The result file ends with the example's checks, `device_is_neuron`, `all_steps_r
 | `--steps` | 1 | Trainer steps (`max_steps`) |
 | `--group` | 2 | Completions per prompt (`num_generations`), also the per-device batch size; the Job uses 4 |
 | `--reward` | `gsm8k` | `gsm8k` (boxed answer equals the label) or `digits` (share of digit characters, a smoke-test reward that gives a non-zero advantage) |
+| `--lr` | `1e-6` | Learning rate |
+| `--max-completion-len` | 32 | Training completion length (`max_completion_length`) |
+| `--eval-data` | (none) | Parquet of `{messages, label}` rows for a greedy before/after GSM8K accuracy check, run with the same chat template GRPOTrainer applies to build training prompts (`apply_chat_template(..., tokenize=False, add_generation_prompt=True)`, no extra kwargs on either side) |
+| `--eval-n` | 100 | Rows of `--eval-data` to use, from the start |
+| `--eval-max-new` | 256 | Generation length for the evaluation |
 | `--push-url` | `$RL_PUSHGATEWAY_URL` | Pushgateway base URL; when set, every logged step is pushed as `rl_*` gauges |
 | `--run` | `$RL_RUN` or `grpo-trl` | Value of the `run` label of the pushed metrics |
 | `--out` | `/tmp/trl-out` | Trainer output directory |
-| `--result-file` | `$RL_RESULT_FILE` | When set, the device, the per-step metrics and the checks are written there as JSON; the Job sets it |
+| `--result-file` | `$RL_RESULT_FILE` | When set, the device, the per-step metrics, the evaluation (when `--eval-data` is set) and the checks are written there as JSON; the Job sets it |
+
+The Job wraps the smoke-test settings in `TRAIN_STEPS`, `LEARNING_RATE`, `MAX_COMPLETION_LEN`, `REWARD`, `EVAL_N` and
+`EVAL_MAX_NEW` environment variables (Issue #37), which `run.sh` passes through when set, so the same Job runs a
+learning run instead:
+
+```bash
+TRAIN_STEPS=200 LEARNING_RATE=3e-6 REWARD=gsm8k EVAL_N=100 ./run.sh
+```
 
 To watch the run on the "RL (GRPO) on Trainium" dashboard of [`observability/neuron-observer`](../../../observability/neuron-observer/), start the Job with the Pushgateway's address:
 
