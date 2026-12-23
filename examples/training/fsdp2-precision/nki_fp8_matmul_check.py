@@ -99,20 +99,24 @@ def run_matmul(float8_dtype_name: str, m: int, k: int, n: int, output_dir: str =
         # differs from src's. NkiTensor has no .astype(); this is the documented way to cast.
         lhs = nl.ndarray(lhs_fp32.shape, dtype=float8_dtype, buffer=nl.sbuf)
         rhs = nl.ndarray(rhs_fp32.shape, dtype=float8_dtype, buffer=nl.sbuf)
-        nisa.tensor_copy(lhs, lhs_fp32)
-        nisa.tensor_copy(rhs, rhs_fp32)
+        nisa.tensor_copy(dst=lhs, src=lhs_fp32)
+        nisa.tensor_copy(dst=rhs, src=rhs_fp32)
         # nc_matmul's real signature (api-nki-isa-tensor.md) is
         # nc_matmul(dst, stationary, moving, ...) -- it writes into dst in place and computes
         # dst = stationary.T @ moving; it does not return the product. An earlier version of
         # this script called nisa.nc_matmul(lhs, rhs) (only 2 positional args) and got
         # "nc_matmul() missing 1 required positional argument: 'moving'" on the real run, because
-        # that call bound lhs to dst and rhs to stationary, leaving moving unset.
+        # that call bound lhs to dst and rhs to stationary, leaving moving unset. Keyword args
+        # and the PSUM-dst/SBUF-copy shape below match micro-benchmarks/nki-workshop's own
+        # `matmul_rate` kernel (a real, trn2-hardware-measured FP8 nc_matmul, ~144-240 TFLOPS
+        # with perf_mode=double_row) as closely as this forward-only, non-looped check allows.
         psum = nl.ndarray([m, n], dtype=nl.float32, buffer=nl.psum)
-        nisa.nc_matmul(psum, lhs, rhs)
-        # Copy PSUM -> SBUF before storing to HBM, matching NAD's own documented
-        # nc_matmul_accumulate_kernel example exactly (it never stores directly from PSUM).
+        nisa.nc_matmul(dst=psum, stationary=lhs, moving=rhs)
+        # Copy PSUM -> SBUF before storing to HBM, matching both NAD's own documented
+        # nc_matmul_accumulate_kernel example and nki-workshop's matmul_rate (neither stores
+        # directly from PSUM to HBM).
         out_sb = nl.ndarray([m, n], dtype=nl.float32, buffer=nl.sbuf)
-        nisa.tensor_copy(out_sb, psum)
+        nisa.tensor_copy(dst=out_sb, src=psum, engine=nisa.engine.vector)
         nl.store(out, value=out_sb)
         return out
 

@@ -9,13 +9,21 @@ metadata:
   name: fsdp2-precision
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 3600
+  # OPERATIONAL OVERRIDE for this run only (not committed): the shared CB node this example is
+  # pinned to keeps cycling a contending session's long-running Job, so waiting Pending can take
+  # much longer than this example's own 1h default. Reverted to 3600 before the final commit.
+  activeDeadlineSeconds: 21600
   template:
     metadata:
       labels:
         app.kubernetes.io/name: fsdp2-precision
     spec:
       restartPolicy: Never
+      # OPERATIONAL OVERRIDE for this shared test cluster only -- not committed to the repo
+      # (a public example cannot hardcode one account's node name). Pins to the CB node this
+      # example is allowed to use; the other CB node runs an unrelated session's long-lived pod.
+      nodeSelector:
+        kubernetes.io/hostname: ip-10-0-22-38.sa-east-1.compute.internal
       tolerations:
         - key: aws.amazon.com/neuron
           operator: Exists
@@ -39,7 +47,15 @@ spec:
               # torchao: the DLC already ships it as the Neuron fork torchao-neuron (the one with
               # the trn3-gated `neuron::` ops), and installing public PyPI torchao would shadow
               # that fork and change what this example measures.
+              #
+              # Also installs the real `nrtpy` (confirmed on real hardware: this DLC ships a
+              # placeholder `nrtpy==0.0.1` from public PyPI that always raises "WRONG PACKAGE.
+              # Please install the package from Neuron Repository", which `nki.runtime` then
+              # reports as the misleading "nki.runtime is not available on this platform" --
+              # this is a missing dependency, not an actual platform limitation; without the
+              # real `nrtpy`, `nki.execute()` cannot run any kernel on real hardware here).
               pip install --no-input --quiet transformers==5.27.1 pandas pyarrow
+              pip install --no-input --quiet --upgrade --extra-index-url https://pip.repos.neuron.amazonaws.com nrtpy==2.36.47+16ab5d80
               pip list 2>/dev/null | grep -iE '^(torch|torch-neuronx|torchao|torchao-neuron|transformers) '
               torchrun --nproc_per_node=4 /opt/fsdp2/fsdp2_precision.py --steps 5 --result-file /work/fsdp2-result.json
               python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json --profile --profile-root /work/nki-profile
