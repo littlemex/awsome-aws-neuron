@@ -127,7 +127,10 @@ main_job=$!
 echo "[HEAD] main_ppo started in the background; watching train.log for all $((GRPO_STEPS + 1)) policy-step weight syncs (steps 0..$GRPO_STEPS) so the EFA snapshot is taken while the device is still open"
 deadline=$((SECONDS + 1800))
 while true; do
-  synced=$(grep -c "neuron_nixl applied policy step" "$RUN_DIR/train.log" 2>/dev/null || echo 0)
+  # grep -c already prints 0 (and exits 1) on no match; "|| echo 0" would print a second "0" line
+  # on top of that and break the integer comparison below.
+  synced=$(grep -c "neuron_nixl applied policy step" "$RUN_DIR/train.log" 2>/dev/null)
+  synced=${synced:-0}
   if [ "$synced" -ge "$((GRPO_STEPS + 1))" ]; then
     echo "[HEAD] saw $synced policy-step weight syncs; snapshotting EFA counters now, while main_ppo is still running"
     break
