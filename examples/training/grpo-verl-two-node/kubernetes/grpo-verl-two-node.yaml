@@ -167,7 +167,7 @@ spec:
             - name: MODEL_REVISION
               value: GRPO_MODEL_REVISION_VALUE
             - name: GRPO_BUCKET_MB
-              value: GRPO_BUCKET_MB_VALUE
+              value: "GRPO_BUCKET_MB_VALUE"
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
