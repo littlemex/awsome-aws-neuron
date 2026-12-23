@@ -26,6 +26,14 @@ export NEURON_SKIP_EFA_AFFINITY=1
 export NEURON_RT_MAP_HBM=1 NEURON_RT_ENABLE_P2P=0 FI_EFA_ENABLE_SHM_TRANSFER=0
 export NEURON_LOGICAL_NC_CONFIG=${NEURON_LOGICAL_NC_CONFIG:-2} TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
 echo "[WORKER] EFA interface $FI_EFA_IFACE on ${NODE_NAME:-unknown}"
+# The rollout engine the head schedules onto this node loads actor_rollout_ref.model.path from this
+# pod's own local filesystem (setup.sh downloaded its own copy above), and some of neuron_gsm8k.yaml's
+# fields (e.g. prometheus.served_model_name) interpolate ${oc.env:MODEL_DIR} lazily in whichever
+# process touches them -- which can be a Ray worker this node's own raylet spawns. "ray start" below
+# must see these in its own environment so that such a worker inherits them; the plugin's
+# public_runtime_env() env_vars (applied once, cluster-wide, by the head's ray.init()) do not carry
+# them, only the hardware-generic settings already exported above.
+export DATA_DIR=/work/data MODEL_DIR=/work/model CONFIG_PATH=/opt/grpo CONFIG_NAME=neuron_gsm8k RUN_DIR=/work/run
 
 mkdir -p ~/.ssh /var/run/sshd
 install -m 600 /etc/grpo-two-node-ssh/id_ed25519.pub ~/.ssh/authorized_keys
