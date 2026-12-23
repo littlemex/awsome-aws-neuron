@@ -80,8 +80,10 @@ spec:
           image: public.ecr.aws/neuron/pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:5e6ce20def3edaef4001a3c682e7d3544aa3c533dd9ed60a9ccd35d51c0f8170
           command: ["bash", "/opt/grpo/grpo-worker.sh"]
           env:
+            - name: MODEL_HF_REPO
+              value: GRPO_MODEL_HF_REPO_VALUE
             - name: MODEL_REVISION
-              value: c1899de289a04d12100db370d81485cdf75e47ca
+              value: GRPO_MODEL_REVISION_VALUE
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
@@ -160,8 +162,12 @@ spec:
           image: public.ecr.aws/neuron/pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:5e6ce20def3edaef4001a3c682e7d3544aa3c533dd9ed60a9ccd35d51c0f8170
           command: ["bash", "/opt/grpo/grpo-head.sh"]
           env:
+            - name: MODEL_HF_REPO
+              value: GRPO_MODEL_HF_REPO_VALUE
             - name: MODEL_REVISION
-              value: c1899de289a04d12100db370d81485cdf75e47ca
+              value: GRPO_MODEL_REVISION_VALUE
+            - name: GRPO_BUCKET_MB
+              value: GRPO_BUCKET_MB_VALUE
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
