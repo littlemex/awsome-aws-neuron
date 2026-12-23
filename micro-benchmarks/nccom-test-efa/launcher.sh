@@ -13,6 +13,12 @@ MINBYTES=${NCCOM_MINBYTES:-1K}
 MAXBYTES=${NCCOM_MAXBYTES:-1G}
 STEPFACTOR=${NCCOM_STEPFACTOR:-8}
 DATATYPE=${NCCOM_DATATYPE:-fp32}
+# See README.md, "Why 100 iterations": nccom-test's own defaults (20 iterations, 5 warmup) leave
+# the smallest sizes and the largest size's busbw a few milliseconds' jitter away from each other
+# between runs of the same build; 100 iterations after 20 warmup iterations is the smallest
+# multiple that kept three runs within a few percent of each other on trn2.48xlarge.
+ITERS=${NCCOM_ITERS:-100}
+WARMUP_ITERS=${NCCOM_WARMUP_ITERS:-20}
 PORT=${NCCOM_ROOT_COMM_PORT:-45654}
 WORK=/work
 HERE=/opt/nccom
@@ -32,22 +38,27 @@ until "${SSH[@]}" "$WORKER_HOST" true 2>/dev/null; do
 done
 
 LAUNCHER_NODE=${NODE_NAME:-}
+# nccom-test's ranks report their results over HTTP to the launcher by its hostname (the pod name),
+# which the cluster DNS does not resolve; tell the worker where it is.
+"${SSH[@]}" "$WORKER_HOST" "echo '$POD_IP $(hostname)' >> /etc/hosts" 2>/dev/null \
+  || echo "[LAUNCHER] could not add the launcher's hostname to the worker's /etc/hosts"
 WORKER_NODE=$("${SSH[@]}" "$WORKER_HOST" 'cat /tmp/node-name' 2>/dev/null || true)
 
-LAUNCHER_IBDEV=$(bash "$HERE/efa_iface.sh" | head -1)
-WORKER_IBDEV=$("${SSH[@]}" "$WORKER_HOST" "bash $HERE/efa_iface.sh" 2>/dev/null | head -1 || true)
+LAUNCHER_IBDEV=$(bash "$HERE/efa_iface.sh" | tr '\n' ' ')
+WORKER_IBDEV=$("${SSH[@]}" "$WORKER_HOST" "bash $HERE/efa_iface.sh" 2>/dev/null | tr '\n' ' ' || true)
 echo "[LAUNCHER] launcher EFA $LAUNCHER_IBDEV on $LAUNCHER_NODE, worker EFA $WORKER_IBDEV on $WORKER_NODE"
 
-LAUNCHER_BEFORE=$([ -n "$LAUNCHER_IBDEV" ] && bash "$HERE/hw_counters.sh" "$LAUNCHER_IBDEV" || true)
+LAUNCHER_BEFORE=$([ -n "$LAUNCHER_IBDEV" ] && bash "$HERE/hw_counters.sh" $LAUNCHER_IBDEV || true)
 WORKER_BEFORE=$([ -n "$WORKER_IBDEV" ] && "${SSH[@]}" "$WORKER_HOST" "bash $HERE/hw_counters.sh $WORKER_IBDEV" 2>/dev/null || true)
 
-echo "[LAUNCHER] nccom-test $OP: $WORLD_SIZE rank(s) over 2 nodes, $MINBYTES to $MAXBYTES, $DATATYPE"
+echo "[LAUNCHER] nccom-test $OP: $WORLD_SIZE rank(s) over 2 nodes, $MINBYTES to $MAXBYTES, $DATATYPE, $ITERS iters ($WARMUP_ITERS warmup)"
 # FI_PROVIDER=efa makes libfabric fail outright instead of silently choosing tcp when efa is not
 # usable; FI_EFA_ENABLE_SHM_TRANSFER=0 stops it from routing same-node ranks through shared memory
 # (not expected with one rank per node here, kept for NCCOM_WORKERS set above 2).
 export FI_PROVIDER=efa FI_EFA_ENABLE_SHM_TRANSFER=0
 export NEURON_RT_ROOT_COMM_ID="${POD_IP}:${PORT}"
-nccom-test -r "$WORLD_SIZE" -N 2 -b "$MINBYTES" -e "$MAXBYTES" -f "$STEPFACTOR" -d "$DATATYPE" --check \
+nccom-test -r "$WORLD_SIZE" -N 2 -b "$MINBYTES" -e "$MAXBYTES" -f "$STEPFACTOR" -d "$DATATYPE" \
+  -n "$ITERS" -w "$WARMUP_ITERS" --check \
   --hosts 127.0.0.1 "$WORKER_HOST" --report-to-json-file "$WORK/nccom-test.json" "$OP" \
   >"$WORK/nccom-test.log" 2>&1
 status=$?
@@ -60,7 +71,7 @@ if [ "$status" -ne 0 ]; then
   done
 fi
 
-LAUNCHER_AFTER=$([ -n "$LAUNCHER_IBDEV" ] && bash "$HERE/hw_counters.sh" "$LAUNCHER_IBDEV" || true)
+LAUNCHER_AFTER=$([ -n "$LAUNCHER_IBDEV" ] && bash "$HERE/hw_counters.sh" $LAUNCHER_IBDEV || true)
 WORKER_AFTER=$([ -n "$WORKER_IBDEV" ] && "${SSH[@]}" "$WORKER_HOST" "bash $HERE/hw_counters.sh $WORKER_IBDEV" 2>/dev/null || true)
 
 "${SSH[@]}" "$WORKER_HOST" 'touch /tmp/nccom-test-done' 2>/dev/null \
