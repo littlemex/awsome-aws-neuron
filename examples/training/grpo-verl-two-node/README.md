@@ -18,6 +18,8 @@ verl's Ray resource pools (`verl/single_controller/ray/base.py`) place the train
 - **Worker pod** (`grpo-worker.sh`): runs `ray start --address=<head>:6379 --resources='{"neuron_cores": 2}'` to join. Because each node advertises only 2 `neuron_cores` and the trainer and the rollout each need a 2-core bundle on one node, Ray can only satisfy both by putting one on each node -- the same bin-packing argument `../grpo-verl/README.md` makes for the single-node case, applied to two nodes with 2 of the 4 logical NeuronCores used each.
 - A headless `Service` per pod gives the other pod a stable DNS name (`grpo-verl-two-node-head` for the worker's `ray start --address`, `grpo-verl-two-node-worker` for the head's SSH below); `podAntiAffinity` on the shared label keeps the two pods off the same node, as `micro-benchmarks/nccom-test-efa` does for its launcher and worker.
 
+"Head pod" and "worker pod" name which pod runs `ray start --head` versus `ray start --address=...`, not which role (trainer or rollout) ends up on which node: Ray's placement group bin-packs each role's 2-`neuron_cores` bundle onto whichever node has them free, so either arrangement is valid and has been observed across runs. Read which node actually carried which role off `head_efa_bytes_delta` / `worker_efa_bytes_delta` below -- the sender's bytes show up under `tx_bytes`/`rdma_write_bytes`, the receiver's under `rx_bytes`/`rdma_write_recv_bytes`.
+
 ## Evidence that the two nodes, not one, carried the run
 
 The result records what `../grpo-verl/README.md`'s table already covers (steps, gradient norm, weight-sync timing), plus, reusing `micro-benchmarks/nccom-test-efa`'s technique:
@@ -52,10 +54,12 @@ Everything `../grpo-verl/README.md`'s Known limits section lists applies here to
 - The plugin's Neuron guide lists multi-node jobs as outside its supported configuration. That statement is about one role (the trainer, or the rollout replica) spanning more than one node -- `verl_hardware_plugin/accelerators/neuron/rollout/vllm_neuron.py` enforces `nnodes == 1` for the rollout replica specifically. Both roles stay `nnodes: 1` in `neuron_gsm8k.yaml`, unchanged from the single-node example; what moves across two nodes here is which of the two roles each node carries, not either role's own node count.
 - `grpo-head.sh` is not `run_neuron.sh` plus a flag: it reproduces run_neuron.sh's body because that script's own guard ("An existing Ray cluster is running... this script will not stop it") refuses to run beside the raylet this example's head pod starts on purpose. If the plugin's launcher changes, this copy needs the same change by hand.
 - Both pods run `setup.sh` in full, including the model and dataset download, because the rollout engine on the worker pod loads `actor_rollout_ref.model.path` from its own pod's local filesystem, not the head pod's.
-- Not yet verified on real hardware; see Verified environment below once it is.
+- Which pod ends up running the trainer versus the rollout is Ray's placement-group decision, not fixed by this example (see "How the two nodes are tied together" above); it has flipped between runs on the same cluster.
+- The rollout-side `neuron_nixl applied policy step N on M TP workers; verified K replicated parameters` confirmation line is not always captured in the head pod's aggregated log even on a run that otherwise trains cleanly (see "Evidence" above); `grpo_two_node_result.py` also accepts the trainer-side export line as proof, and does not depend on this line being present.
 
 ## Verified environment
 
 | Date | Neuron SDK | Instance | Orchestrator | Containers | Upstream | Result | Verified in |
 |---|---|---|---|---|---|---|---|
+| 2026-12-23 | 2.34.0 | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3e…`) | verl-hardware-plugin `85af1ca`, verl v0.10.0 | 2 steps, grad norm 0.0 and 2.148, weights synced over NIXL/EFA every policy step (0, 1, 2), ~4.51 GiB moved each way between the two nodes' EFA interfaces with an exact sender/receiver byte match, 8 minutes | |
 | | | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` | verl-hardware-plugin `85af1ca`, verl v0.10.0 | | |
