@@ -1,6 +1,6 @@
 # Two-node EFA collective test on Trainium 2 (nccom-test)
 
-[Issue #20](https://github.com/littlemex/awsome-aws-neuron/issues/20) adds EFA interfaces to the Trainium node group of [`architectures/amazon-eks`](../../architectures/amazon-eks/), step by step: one trn2.3xlarge first (merged), then a second trn2.3xlarge, then trn2.48xlarge. Its step 6 is "a two-node Job that runs a Neuron collective test (`nccom-test`) over EFA, with the expected output in the README, first on two trn2.3xlarge nodes and then on trn2.48xlarge". This example is that Job for two trn2.3xlarge nodes: a launcher pod and a worker pod, one on each node, each with the whole Neuron device and the one EFA interface a trn2.3xlarge has.
+[Issue #20](https://github.com/littlemex/awsome-aws-neuron/issues/20) adds EFA interfaces to the Trainium node group of [`architectures/amazon-eks`](../../architectures/amazon-eks/), step by step: one trn2.3xlarge first (merged), then a second trn2.3xlarge, then trn2.48xlarge. Its step 6 is "a two-node Job that runs a Neuron collective test (`nccom-test`) over EFA, with the expected output in the README, first on two trn2.3xlarge nodes and then on trn2.48xlarge". This example is that Job: a launcher pod and a worker pod, one on each node, each with the whole Neuron device(s) and EFA interface(s) of its node, sized for either trn2.3xlarge or trn2.48xlarge (see "Instance sizing" below).
 
 [`nccom-test`](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/tools/neuron-sys-tools/nccom-test.html) ships in `aws-neuronx-tools` and is already on the pinned `torch-neuronx` training image this repository uses elsewhere (for example the trainer container of [`examples/training/grpo-skyrl`](../../examples/training/grpo-skyrl/)). It has two multi-node launch modes, mpi and Slurm; Slurm does not apply on Kubernetes, so this example uses mpi mode, which the tool's own documentation shows as `nccom-test ... --hosts <host1> <host2>` with `NEURON_RT_ROOT_COMM_ID` set to the first host's address, and which needs passwordless SSH from the first host to the others (the tool wraps Open MPI's own `mpirun`). The same `torch-neuronx` image already installs `openmpi-bin` and `openssh-server` and configures the SSH client for exactly this ("Install packages and configure SSH for MPI in K8s", in the image's own [Dockerfile](https://github.com/aws-neuron/deep-learning-containers/blob/main/pytorch/training/2.9.0/Dockerfile.neuronx)); this example only adds the SSH keypair and the two pods to connect.
 
@@ -9,8 +9,8 @@
 | `run.sh` | Generates a fresh SSH keypair for the run, applies the manifest on the current `kubectl` context, waits for it, and writes the result file |
 | `launcher.sh` | The launcher pod's entry point: waits for the worker's `sshd`, reads the EFA interface and hardware counters on both pods, runs `nccom-test`, signals the worker, and writes the result |
 | `worker.sh` | The worker pod's entry point: starts `sshd` with the run's key authorized, and waits for the launcher's signal |
-| `efa_iface.sh` | Prints the `ibdev` name of the EFA interface the EFA device plugin gave this pod (the same technique as [`examples/training/grpo-verl/grpo.sh`](../../examples/training/grpo-verl/grpo.sh)) |
-| `hw_counters.sh` | Prints every hardware counter of one EFA interface |
+| `efa_iface.sh` | Prints the `ibdev` name of every EFA interface the EFA device plugin gave this pod, one per line (the same technique as [`examples/training/grpo-verl/grpo.sh`](../../examples/training/grpo-verl/grpo.sh)); a trn2.3xlarge pod has one, a trn2.48xlarge pod has sixteen |
+| `hw_counters.sh` | Prints the hardware counters of the pod's EFA interface(s), summed over all of them |
 | `nccom_test_result.py` | Builds the result file from `nccom-test`'s own JSON report and the before/after counters |
 | `kubernetes/nccom-test-efa.yaml` | A Secret (the SSH keypair), a headless Service for the worker pod, and the two Jobs |
 
@@ -24,9 +24,20 @@ mpi mode is the only way `nccom-test` starts ranks on another host; Open MPI's d
 
 ## Prerequisites
 
-- An Amazon EKS cluster with a Trainium node group of two trn2.3xlarge nodes, each with its EFA interface attached, for example from [`architectures/amazon-eks`](../../architectures/amazon-eks/) with `NODE_COUNT=2 EFA_INTERFACES=1`, and `kubectl` pointing at it. Each node advertises `aws.amazon.com/neuron` and `vpc.amazonaws.com/efa`; each pod requests the whole Neuron device and the EFA interface, and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint. The manifest's `podAntiAffinity` places the two pods on different nodes; with fewer than two schedulable Trainium nodes they stay `Pending`.
+- An Amazon EKS cluster with a Trainium node group of two nodes of the same type, each with its EFA interface(s) attached, for example from [`architectures/amazon-eks`](../../architectures/amazon-eks/) with `NODE_COUNT=2`. Each node advertises `aws.amazon.com/neuron` and `vpc.amazonaws.com/efa`; each pod requests the whole Neuron device(s) and EFA interface(s) of its node (see "Instance sizing" below), and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint. The manifest's `podAntiAffinity` places the two pods on different nodes; with fewer than two schedulable Trainium nodes they stay `Pending`.
 - `ssh-keygen` (part of `openssh-client`) on the machine that runs `run.sh`, besides the `kubectl` and `git` that every example needs (see [`examples/common`](../../examples/common/)).
 - No outbound internet access is needed from the pods: the image already carries `nccom-test`, Open MPI and the EFA libraries.
+
+## Instance sizing
+
+`kubernetes/nccom-test-efa.yaml` has no instance type baked into it; `run.sh` sizes the two pods by reading the per-pod Neuron device count, EFA interface count, pod memory and default world size off a small table, keyed by the type of a schedulable Trainium node of the current `kubectl` context (`aws ec2 describe-instance-types`, not a number this example measured):
+
+| Instance | Neuron devices / pod | EFA interfaces / pod | Pod memory | Default world size (`NCCOM_WORKERS`) |
+|---|---|---|---|---|
+| trn2.3xlarge | 1 | 1 | 2Gi | 2 (one rank per node) |
+| trn2.48xlarge | 16 | 16 | 256Gi | 128 (64 ranks per node; see "Why 100 iterations") |
+
+Set `NCCOM_INSTANCE_TYPE` to use this table for a type other than the one detected (for example, a mixed node group where the detected node is not the one the Job should land on), or set all four of `NCCOM_NEURON_DEVICES`, `NCCOM_EFA_INTERFACES`, `NCCOM_POD_MEMORY` and `NCCOM_WORKERS_DEFAULT` directly for a Trainium instance type not in the table yet; `run.sh` exits with an error that names which of the four to set rather than falling back to either row silently.
 
 ## Run on Amazon EKS
 
@@ -37,7 +48,11 @@ cd awsome-aws-neuron/micro-benchmarks/nccom-test-efa
 ./run.sh
 ```
 
-The default run is one all-reduce rank per node (`-r 2 -N 2`), fp32, 1 KiB to 1 GiB, matching the tool's own multi-node example. Override with environment variables before `run.sh`: `NCCOM_OP` (`allr`, `allg`, `redsct`, `sendrecv`, `alltoall`, `permute`, and their `v` variants), `NCCOM_WORKERS` (total ranks across both nodes; `nccom-test` divides them evenly across the `-N 2` nodes, so this must be even), `NCCOM_MINBYTES`, `NCCOM_MAXBYTES`, `NCCOM_STEPFACTOR`, `NCCOM_DATATYPE`. `NCCOM_WORKERS` above 2 puts more than one rank on a node (a trn2.3xlarge has up to four logical NeuronCores, `NEURON_LOGICAL_NC_CONFIG=2`); `FI_EFA_ENABLE_SHM_TRANSFER=0` in `launcher.sh` keeps same-node ranks on EFA too in that case, rather than a shared-memory shortcut.
+The default run is one all-reduce rank per node on trn2.3xlarge, or 64 ranks per node on trn2.48xlarge (see "Instance sizing"), fp32, 1 KiB to 1 GiB, 100 timed iterations after 20 warmup iterations (see "Why 100 iterations"), matching the tool's own multi-node example otherwise. Override with environment variables before `run.sh`: `NCCOM_OP` (`allr`, `allg`, `redsct`, `sendrecv`, `alltoall`, `permute`, and their `v` variants), `NCCOM_WORKERS` (total ranks across both nodes; `nccom-test` divides them evenly across the `-N 2` nodes, so this must be even), `NCCOM_MINBYTES`, `NCCOM_MAXBYTES`, `NCCOM_STEPFACTOR`, `NCCOM_DATATYPE`, `NCCOM_ITERS`, `NCCOM_WARMUP_ITERS`. `NCCOM_WORKERS` above the node's logical NeuronCore count puts more than one rank on a node; `FI_EFA_ENABLE_SHM_TRANSFER=0` in `launcher.sh` keeps same-node ranks on EFA too in that case, rather than a shared-memory shortcut. The default `NCCOM_STEPFACTOR` of 8 does not land on exactly `NCCOM_MAXBYTES`: from 1 KiB it tests 1 KiB, 8 KiB, ..., 256 MiB, then stops, since 2 GiB would exceed 1 GiB; `NCCOM_STEPFACTOR=4` lands on exactly 1 GiB from the same 1 KiB start (1 KiB, 4 KiB, ..., 256 MiB, 1 GiB) at the cost of four more sizes to test.
+
+### Why 100 iterations
+
+nccom-test's own defaults are 20 timed iterations after 5 warmup iterations. On two trn2.48xlarge nodes (128 ranks, fp32, 1 KiB to 1 GiB) four runs at those defaults gave 142.1, 193.1, 128.3 and 84.3 GB/s for the largest size's `busbw(GB/s)` — a spread of about 80% of the mean (84.3 to 193.1 GB/s), with the smallest size's `time:avg(us)` jumping between about 0.1 ms and 7.5 ms run to run with no size-dependent pattern, the signature of too few samples rather than a real latency curve. Raising `NCCOM_ITERS` to 100 and `NCCOM_WARMUP_ITERS` to 20, with everything else unchanged, brought three repeats to 124.0, 126.5 and 148.2 GB/s — still some run-to-run spread (about 18% of the mean), but under a quarter of the default iteration count's spread, and the smallest size's latency stayed in the low milliseconds across all three rather than swinging between sub-millisecond and multi-millisecond. This example's defaults are 100/20; a run that still looks noisy at this size and iteration count is more likely to be a real condition (contention from another workload on the same nodes, a degraded EFA path) than this tool's own sampling noise, and a comparison across runs should use more than one repeat regardless of `NCCOM_ITERS`.
 
 The result file ends with the example's checks:
 
@@ -59,11 +74,11 @@ The result file ends with the example's checks:
 |---|---|
 | `nccom_test_passed` | `nccom-test --check` exited 0: every collective result matched the value computed on the CPU |
 | `measured_bandwidth_positive` | The largest message size's `busbw(GB/s)` in `nccom-test`'s own JSON report is greater than 0 |
-| `efa_bytes_moved_on_launcher`, `efa_bytes_moved_on_worker` | A byte counter of the pod's own EFA interface (`/sys/class/infiniband/<ibdev>/ports/1/hw_counters/`) increased between before and after. This is what shows the collective moved over EFA and not over the node's default network interface: a TCP fallback can still complete the test while leaving these counters unchanged |
+| `efa_bytes_moved_on_launcher`, `efa_bytes_moved_on_worker` | A byte counter of the pod's own EFA interface(s), read with `rdma statistic show link` (a container does not see `/sys/class/infiniband/<ibdev>/ports/1/hw_counters/`, falls back to it where visible) and summed over every interface the pod has, increased between before and after. This is what shows the collective moved over EFA and not over the node's default network interface: a TCP fallback can still complete the test while leaving these counters unchanged |
 | `two_distinct_nodes` | The launcher and the worker pod report different node names, confirming the manifest's `podAntiAffinity` placed them on two different nodes |
 | `scripts_match_checkout` | The pod ran the files of the checkout |
 
-`nccom-test`'s own output (sizes, `algbw`/`busbw`, and the run's average bus bandwidth) is in the log beside the result file, and the sizes and bandwidths the JSON report held are recorded under `max_bus_bandwidth_gbps` in the result.
+`nccom-test`'s own output (sizes, `algbw`/`busbw`, and the run's average bus bandwidth) is in the log beside the result file, and the sizes and bandwidths the JSON report held are recorded under `max_bus_bandwidth_gbps` in the result. `efa_bytes_delta_launcher` and `efa_bytes_delta_worker` hold the same before/after byte counters `efa_bytes_moved_on_*` checks, summed over every EFA interface of the pod (one counter on trn2.3xlarge, sixteen summed on trn2.48xlarge) rather than collapsed to a boolean.
 
 ## Remove
 
@@ -78,11 +93,13 @@ kubectl delete configmap nccom-test-efa-scripts
 
 - This is the open question the example exists to answer, not an assumption built into it: whether Neuron's collectives library (what `nccom-test` and `aws-neuronx-collectives` exercise) needs the same direct HBM-to-EFA registration that [`examples/training/grpo-verl`](../../examples/training/grpo-verl/) found `neuron_nixl` needs, and which fails on trn2.3xlarge (`fi_mr_reg ... Invalid argument`, in line with the [Trn2 architecture page](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/trn2-arch.html): "the trn2.3xlarge does not use NeuronLink interconnect or EFA networking"). Issue #20 proposes trn2.3xlarge as the first step specifically to find this out before any trn2.48xlarge capacity is used, on the premise that `aws ec2 describe-instance-types` already shows the instance has one EFA interface and one Neuron device. If this example's `nccom_test_passed` and `efa_bytes_moved_on_*` checks come back false the way `grpo-verl`'s NIXL path did, that is the result Issue #20 asked this step to produce, not a defect in this manifest.
 - `-N 2` and two Jobs are specific to this step of Issue #20. A third or later node would need a third Job, another `podAntiAffinity` term, and `--hosts` extended with its Service name.
-- The default `-r 2` (one rank per node) does not exercise same-node ranks at all; `NCCOM_WORKERS` above 2 does, on whichever node mpi mode's round-robin placement (equal ranks per host, in listed `--hosts` order) puts the extra ranks.
+- The default `NCCOM_WORKERS` (one rank per node on trn2.3xlarge) does not exercise same-node ranks at all; a value above the node's logical NeuronCore count does, on whichever node mpi mode's round-robin placement (equal ranks per host, in listed `--hosts` order) puts the extra ranks.
 - A pod that stays `Pending` (fewer than two schedulable Trainium nodes, or outside a Capacity Block window) makes `run.sh` end as not passed at its timeout; look at `kubectl describe pod -l app.kubernetes.io/name=nccom-test-efa`.
+- `run.sh`'s instance type detection picks the first node `kubectl get nodes -l aws.amazon.com/neuron` returns; a node group that mixes Trainium instance types needs `NCCOM_INSTANCE_TYPE` set explicitly rather than relying on which node that happens to be.
 
 ## Verified environment
 
 | Date | Neuron SDK | Instance | Orchestrator | Containers | Result | Verified in |
 |---|---|---|---|---|---|---|
 | | | trn2.3xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | | |
+| 2026-12-23 | 2.34.0 | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | Passed with no environment variables set (`NCCOM_INSTANCE_TYPE` and the four sizing settings all auto-detected); `max_bus_bandwidth_gbps` 146.9 GB/s at 256 MiB, 128 ranks (see "Why 100 iterations" for the fuller measurement) | |
