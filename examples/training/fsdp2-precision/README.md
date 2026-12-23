@@ -231,22 +231,58 @@ evidence of an fp8 matmul.** (The profiled NEFF for this case's instruction-leve
 `matmul_instruction_count: 0` -- consistent with this: the single NEFF the capture-plan heuristic
 picked as "newest" was not the one containing the `mm`, most likely an optimizer-step NEFF with no
 matmul of its own; the direct dispatch-level dtype check above is the one unambiguous answer, not
-the instruction-level count for this specific case.) This closes the last variant the error
-message's own wording suggested might work: no scale configuration -- `float8_e4m3fn` under any
-granularity, or `float8_e5m2` under the full-config override -- gets a real fp8 matmul dispatched
-by `torchao.float8.Float8Linear` on this chip today.
+the instruction-level count for this specific case.) This matches, rather than just correlates
+with, what `torch_neuronx`'s own decomposition of `aten._scaled_mm` does for every tensorwise or
+rowwise recipe -- see below.
+
+**Primary source: `torch_neuronx` itself documents and implements this routing, independent of
+anything this example measured empirically.** `torch_neuronx`'s decomposition of
+`aten._scaled_mm`/`aten._scaled_mm_v2` carries its own routing table as a code comment, naming
+exactly two paths by scale dtype/kind
+([`decompositions.py#L13476-L13482`](https://github.com/aws-neuron/torch-neuronx/blob/b3b0a823a6c4a0d33c3c01c425f38818b25a266d/torch_neuronx/neuron_dynamo_backend/decompositions.py#L13476-L13482)):
+tensorwise or rowwise with a `float32` scale goes to `_scaled_mm_tensorwise_rowwise` ("f32 matmul,
+then the scales"); MXFP8 (`BlockWise1x32`, `float8_e8m0fnu` scale) goes to `_lower_mxfp8`, which
+emits `neuron::mxfp8_scaled_mm` (lowered to the `block_scaled_dot` custom call). The tensorwise/
+rowwise path's own implementation makes the "f32 matmul" in that comment literal, not
+approximate:
+[`decompositions.py#L13518`](https://github.com/aws-neuron/torch-neuronx/blob/b3b0a823a6c4a0d33c3c01c425f38818b25a266d/torch_neuronx/neuron_dynamo_backend/decompositions.py#L13518)
+is `out_tmp = mat1.to(torch.float32) @ mat2.to(torch.float32)` -- both fp8 operands are cast up to
+`float32` *before* the `@`, and only the scaling (`* scale_a * scale_b`) happens afterward, on the
+already-float32 product. This is unconditional for every tensorwise/rowwise recipe, by
+construction, independent of which dtype (`float8_e4m3fn` or `float8_e5m2`) or granularity is
+used, and independent of `torchao`, FSDP2, or anything else built on top of it -- it is simply not
+a code path that can reach the Tensor Engine in fp8. `_lower_mxfp8` is the one path in this file
+that does hand fp8-dtyped tensors to a real Neuron matmul op, and it is reachable only when
+`torchao-neuron`'s own `is_trn3()` gate registers it (this example's `mxfp8-neuron` mode; trn3
+only).
+
+**Conclusion.** On trn2, there is no route from PyTorch's `torch._scaled_mm`/`torchao.float8`
+down to a real fp8 matmul on the Tensor Engine: the tensorwise/rowwise recipes this example and
+`scale_config_probe.py` tried (`float8_e4m3fn` and `float8_e5m2`, every granularity and `CastConfig`
+override tried, with and without FSDP2) all decompose to a `float32` matmul by
+`torch_neuronx`'s own unconditional design, and MXFP8 is gated to trn3. The only way this chip
+actually multiplies in fp8 is the NKI path this example's own `nki_fp8_matmul_check.py` uses
+directly: a hand-written kernel with `nl.float8_e4m3`/`float8_e5m2` operands, confirmed at the
+instruction level (`fp8e4`/`fp8e5` `src1_dtype`/`src2_dtype` on the compiled `MATMUL`).
 
 ## Known limits
 
 - This is a smoke test of each precision path, not a benchmark: 5 steps of a tiny (4-layer, 256-hidden) model is enough to tell whether a mode runs and moves its weights, not to compare throughput at a useful scale.
-- `float8`'s failure is `torch_neuronx`'s own `_scaled_mm` lowering rejecting the fp8 dtype itself
-  (`is_float8_e4m3fn_supported()` returns `False` on trn1/trn2), not the `is_trn3()` gate and not
-  a scale-configuration choice -- see "Does a different scale configuration let `float8` training
-  run?" above; every configuration this example tried (`rowwise`, `rowwise_with_gw_hp`, explicit
-  `float32` tensorwise/rowwise scales, an all-`float8_e5m2` `CastConfig` override, with and
-  without FSDP2, and with the CPU-fallback mechanism blocked) either hits the identical rejection
-  or (the `float8_e5m2` override) runs without raising but never actually dispatches the real
-  multiply in fp8 -- see above for the direct per-op dtype check that shows this.
+- On trn2, PyTorch's `torch._scaled_mm`/`torchao.float8` has no route to a real fp8 matmul on the
+  Tensor Engine: `torch_neuronx`'s own decomposition routes every tensorwise/rowwise recipe to an
+  unconditional `float32` matmul (both operands upcast before the `@`), and routes MXFP8 to the
+  one path that does hand fp8 tensors to a real Neuron matmul op, but that path is gated to trn3 --
+  see "Does a different scale configuration let `float8` training run?" above for the primary
+  source. This example's `float8` mode raises (`is_float8_e4m3fn_supported()` returns `False` on
+  trn1/trn2, so `torch._scaled_mm` declines before reaching that decomposition at all); the
+  configurations this example and `scale_config_probe.py` tried on top of it (`rowwise`,
+  `rowwise_with_gw_hp`, explicit `float32` tensorwise/rowwise scales, an all-`float8_e5m2`
+  `CastConfig` override, with and without FSDP2, and with the CPU-fallback mechanism blocked)
+  either hit that identical rejection or (the `float8_e5m2` override, which does pass the dtype
+  check) run without raising while still never dispatching the real multiply in fp8 -- consistent
+  with, not contradicting, the unconditional `float32`-matmul routing above. The only way this
+  chip multiplies in fp8 today is the NKI path (`nl.float8_e4m3`/`float8_e5m2`, this example's own
+  `nki_fp8_matmul_check.py`), not anything reachable from `torch._scaled_mm`.
 - `mxfp8-neuron`'s failure is the `is_trn3()` gate as wired into `torchao-neuron`'s op
   registration; a different SDK or `torchao-neuron` build could move exactly where the error is
   raised without changing the conclusion (no `neuron::` op is registered below `trn3`).
