@@ -37,6 +37,8 @@ On every real run so far, the rollout's own confirmation line (`neuron_nixl appl
 
 Two trn2.48xlarge nodes with their EFA interfaces attached, in the same cluster as `../grpo-verl/README.md` describes for one. Each pod requests one whole Neuron device and one EFA interface; the EFA interface each pod gets does not need to be able to talk to the other's at the IP level only -- EFA's RDMA path between two trn2.48xlarge nodes is what the result's `efa_bytes_moved_on_*` checks are for.
 
+`GRPO_NEURON_DEVICES=1` (the default, TP<=2) needs nothing beyond the above and schedules with the cluster's own default scheduler. A higher value (`GRPO_NEURON_DEVICES=4` for TP=8, confirmed; 2 and 16 were rejected outright by `k8s-neuron-scheduler` with "does not support requests for device: N") requests more than one Neuron device per pod, which `run.sh` routes through a scheduler extender named `my-scheduler`, paired with `k8s-neuron-scheduler`, that must already be deployed into `kube-system` on the cluster before this value is set; deploying that extender pair is outside the scope of this example.
+
 ## Run on Amazon EKS
 
 ```bash

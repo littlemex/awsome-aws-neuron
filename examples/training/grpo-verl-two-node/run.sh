@@ -49,9 +49,9 @@ GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64=$(base64 <"$key_dir/id_ed25519.pub" | tr -d '\n
 # only accepts certain device counts for trn2.48xlarge (1 and 4 confirmed on this cluster; 2 and
 # 16 were rejected outright with "does not support requests for device: N", not a scheduling
 # conflict -- checked directly, not assumed). GRPO_NEURON_DEVICES=1 keeps using the default
-# scheduler (nothing new to deploy); any other value needs the my-scheduler/k8s-neuron-scheduler
-# extender pair this project deployed into kube-system (see PROGRESS.md) to even request more than
-# one device.
+# scheduler (nothing new to deploy); any other value requests more than one device per pod, which
+# needs a scheduler extender named "my-scheduler" paired with k8s-neuron-scheduler already
+# deployed into kube-system (see README.md's Prerequisites section).
 : "${GRPO_NEURON_DEVICES:=1}"
 if [ "$GRPO_NEURON_DEVICES" -eq 1 ]; then
   GRPO_SCHEDULER_NAME=default-scheduler
