@@ -151,3 +151,4 @@ topo_sorted_hostnames.txt
 
 # Neuron patches of the examples are part of the examples
 !examples/*/*/patches/*.patch
+!examples/*/*/*/patches/*.patch

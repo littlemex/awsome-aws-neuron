@@ -46,7 +46,7 @@ The patch is a modification of SkyRL and stays under SkyRL's Apache-2.0 license.
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
 git clone https://github.com/littlemex/awsome-aws-neuron.git
-cd awsome-aws-neuron/examples/training/grpo-skyrl
+cd awsome-aws-neuron/examples/training/skyrl
 ./run.sh
 ```
 

@@ -1,17 +1,17 @@
-# GRPO smoke run of examples/training/grpo-skyrl on one Trainium device: a rollout container
+# GRPO smoke run of examples/training/areal on one Trainium device: a rollout container
 # (vLLM Neuron image) and a trainer container (Neuron PyTorch image), one NeuronCore each, in one pod.
-# The scripts come from the ConfigMap grpo-skyrl-scripts (see the README).
+# The scripts come from the ConfigMap grpo-areal-scripts (see the README).
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: grpo-skyrl
+  name: grpo-areal
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 5400
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: grpo-skyrl
+        app.kubernetes.io/name: grpo-areal
     spec:
       restartPolicy: Never
       tolerations:
@@ -45,7 +45,7 @@ spec:
       volumes:
         - name: scripts
           configMap:
-            name: grpo-skyrl-scripts
+            name: grpo-areal-scripts
         - name: work
           emptyDir:
             sizeLimit: 30Gi

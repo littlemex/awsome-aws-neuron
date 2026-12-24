@@ -48,7 +48,7 @@ The patch is a modification of AReaL and stays under AReaL's Apache-2.0 license.
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
 git clone https://github.com/littlemex/awsome-aws-neuron.git
-cd awsome-aws-neuron/examples/training/grpo-areal
+cd awsome-aws-neuron/examples/training/areal
 ./run.sh
 ```
 

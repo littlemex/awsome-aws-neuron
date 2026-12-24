@@ -14,7 +14,7 @@ The machine that runs `run.sh` needs Python 3 (standard library only), `git` and
 ```bash
 export KUBE_CONTEXT=$(kubectl config current-context)
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
-examples/training/grpo-pytorch/run.sh
+examples/training/pytorch/run.sh
 ```
 
 `run.sh` exits 0 only when the run passed. It refuses to start when the example or this directory has uncommitted changes, so that the result names the code that ran; `ALLOW_DIRTY=1` runs anyway and records `tree_clean: false`. It also refuses when a Job of the manifest is still running. `RESULT_DIR` defaults to `~/awsome-aws-neuron-results`. Optional environment variables: `NAMESPACE`, and `KEEP=1` to keep the manifest's objects and the ConfigMap afterwards; otherwise every object of the manifest is deleted at the start and at the end, also when the run is interrupted (Ctrl-C, SIGTERM or SIGHUP). Deletion at the start waits until the pods of an earlier run are gone. When a log cannot be read after three tries, the objects are kept so that the log can be read again with `kubectl logs`, and the result lists the container under `log_not_read`. A refused run removes the result file of an earlier run first. The wait ends early when another Job of the manifest fails.

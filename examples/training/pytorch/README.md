@@ -27,7 +27,7 @@ It is a smoke test, not a training recipe: the Job runs two steps of four comple
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
 git clone https://github.com/littlemex/awsome-aws-neuron.git
-cd awsome-aws-neuron/examples/training/grpo-pytorch
+cd awsome-aws-neuron/examples/training/pytorch
 ./run.sh
 ```
 

@@ -50,7 +50,7 @@ The patch is a modification of verl and stays under verl's Apache-2.0 license. I
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
 git clone https://github.com/littlemex/awsome-aws-neuron.git
-cd awsome-aws-neuron/examples/training/grpo-verl
+cd awsome-aws-neuron/examples/training/verl/colocated
 ./run.sh
 ```
 
