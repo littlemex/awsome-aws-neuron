@@ -9,7 +9,7 @@
 | `run.sh` | Generates a fresh SSH keypair for the run, applies the manifest on the current `kubectl` context, waits for it, and writes the result file |
 | `launcher.sh` | The launcher pod's entry point: waits for the worker's `sshd`, reads the EFA interface and hardware counters on both pods, runs `nccom-test`, signals the worker, and writes the result |
 | `worker.sh` | The worker pod's entry point: starts `sshd` with the run's key authorized, and waits for the launcher's signal |
-| `efa_iface.sh` | Prints the `ibdev` name of every EFA interface the EFA device plugin gave this pod, one per line (the same technique as [`examples/training/verl/colocated/grpo.sh`](../../examples/training/verl/colocated/grpo.sh)); a trn2.3xlarge pod has one, a trn2.48xlarge pod has sixteen |
+| `efa_iface.sh` | Prints the `ibdev` name of every EFA interface the EFA device plugin gave this pod, one per line (the same technique [`examples/training/verl/colocated`](../../examples/training/verl/colocated/) uses for naming its own EFA interface); a trn2.3xlarge pod has one, a trn2.48xlarge pod has sixteen |
 | `hw_counters.sh` | Prints the hardware counters of the pod's EFA interface(s), summed over all of them |
 | `nccom_test_result.py` | Builds the result file from `nccom-test`'s own JSON report and the before/after counters |
 | `kubernetes/nccom-tests.yaml` | A Secret (the SSH keypair), a headless Service for the worker pod, and the two Jobs |
