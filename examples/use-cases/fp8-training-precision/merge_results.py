@@ -63,20 +63,23 @@ def _case_outcome(case: dict) -> dict:
 
 
 def summarize_fsdp2(fsdp2: dict) -> tuple:
+    # Keep only "ran and the final loss" (plus weights_moved/precision_config, needed for the one
+    # claim the PR makes about this data: bf16 and fp32-master are genuinely distinct runs, not a
+    # reused result under two names) or "ran and the error type" per mode; grad_norm, step count,
+    # the per-dispatch fp8_op_dispatched flag (already a "checks" entry) and the full error message
+    # (quoted verbatim in README/PR prose already) all move to "detail" instead.
     modes, detail_modes = {}, {}
     for name, m in fsdp2.get("modes", {}).items():
         detail_modes[name] = m
         if m.get("ran"):
             last = _last(m.get("steps", []), {})
-            modes[name] = {"ran": True, "steps_completed": len(m.get("steps", [])), "final_loss": last.get("loss"),
-                           "final_grad_norm": last.get("grad_norm"), "weights_moved": m.get("weights_moved"),
-                           "fp8_op_dispatched": m.get("fp8_op_dispatched"), "precision_config": m.get("precision_config")}
-        else:
-            modes[name] = {"ran": False, "error_type": m.get("error_type"), "error_message": m.get("error_message"),
+            modes[name] = {"ran": True, "final_loss": last.get("loss"), "weights_moved": m.get("weights_moved"),
                            "precision_config": m.get("precision_config")}
+        else:
+            modes[name] = {"ran": False, "error_type": m.get("error_type")}
     summary = {"device": fsdp2.get("device"), "backend": fsdp2.get("backend"), "world_size": fsdp2.get("world_size"),
-               "modes": modes, "observations": fsdp2.get("observations", {}), "checks": fsdp2.get("checks", {})}
-    return summary, {"modes": detail_modes}
+               "modes": modes, "checks": fsdp2.get("checks", {})}
+    return summary, {"modes": detail_modes, "observations": fsdp2.get("observations", {})}
 
 
 def _compact_instruction_evidence(evidence: dict) -> dict:
@@ -90,6 +93,8 @@ def _compact_instruction_evidence(evidence: dict) -> dict:
     out = dict(evidence)
     out["src1_src2_dtype"] = [f"{c['src1_dtype']}/{c['src2_dtype']} x{c['count']}" for c in counts]
     out.pop("src1_src2_dtype_counts", None)
+    if out.get("reason") is None:
+        out.pop("reason", None)
     return out
 
 
@@ -101,7 +106,7 @@ def summarize_matmul(matmul: dict) -> tuple:
             dtypes[name] = {"ran": True,
                             "instruction_level_evidence": _compact_instruction_evidence(v.get("instruction_level_evidence"))}
         else:
-            dtypes[name] = {"ran": False, "error_type": v.get("error_type"), "error_message": v.get("error_message")}
+            dtypes[name] = {"ran": False, "error_type": v.get("error_type")}
     return {"dtypes": dtypes}, {"dtypes": detail}
 
 
@@ -110,7 +115,9 @@ def summarize_probe(probe: dict) -> tuple:
     # probed case's exception message) moves to "detail"; README/PR already quote the exception
     # text and the source citations as commit-pinned permalinks, so the summary only needs to say
     # which named configuration ran or raised, and (via _case_outcome) the one or two facts that
-    # decide each matrix cell.
+    # decide each matrix cell. `cpu_fallback_check` and `probe_scaled_mm_backward` are secondary
+    # negative controls (do they change the outcome / is this a general PyTorch limitation) that
+    # the README cites by name but not by value, so they move to "detail" entirely.
     detail = {k: probe.get(k) for k in ("fsdp2_vs_no_fsdp2", "cpu_fallback_check", "float8_linear_op_level_evidence",
                                          "probe_scaled_mm", "probe_scaled_mm_backward", "probe_float8_linear_training",
                                          "scaled_mm_rejection_source", "fallback_mechanism_source",
@@ -118,12 +125,9 @@ def summarize_probe(probe: dict) -> tuple:
     summary = {
         "any_fp8_labeled_config_forward_completed": probe.get("any_fp8_labeled_config_forward_completed"),
         "fsdp2_vs_no_fsdp2": {k: _case_outcome(v) for k, v in probe.get("fsdp2_vs_no_fsdp2", {}).items()},
-        "cpu_fallback_check": {k: _case_outcome(v) for k, v in probe.get("cpu_fallback_check", {}).items()},
         "float8_linear_op_level_evidence": _case_outcome(probe.get("float8_linear_op_level_evidence", {})),
         "probe_scaled_mm": {f"{it['dtype']}_{it['granularity']}": it.get("ran")
                             for it in probe.get("probe_scaled_mm", [])},
-        "probe_scaled_mm_backward": {f"{it['dtype']}_{it['granularity']}": it.get("ran")
-                                     for it in probe.get("probe_scaled_mm_backward", [])},
         "probe_float8_linear_training": {it["recipe"]: it.get("ran")
                                          for it in probe.get("probe_float8_linear_training", [])},
         "instruction_level_evidence": _compact_instruction_evidence(probe.get("instruction_level_evidence")),
