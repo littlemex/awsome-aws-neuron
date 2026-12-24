@@ -127,8 +127,8 @@ def target_worker(device, port, size_bytes, reps, mem, backend, result_q):
     # this process's device *before* nixl_cu12 is imported (via make_agent): importing them in the
     # other order, or concurrently across several of these forked processes, intermittently either
     # left createXferReq unable to find a backend for some devices or hung the whole worker inside
-    # nixl_cu12's own import (the shape of failure the coordinator's "import nixl_cu12 and
-    # torch_neuronx in the same process can hang" note describes) -- this ordering, the start
+    # nixl_cu12's own import (a known caveat for this pair of libraries: importing nixl_cu12 and
+    # torch_neuronx in the same process in the wrong order, or concurrently, can hang) -- this ordering, the start
     # delay in run_phase(), and the deadline on every wait below (so one worker's failure cannot
     # block the others at the barrier, or this process's own caller, forever) are what made every
     # concurrency level in README.md's table reproduce. 90s matches initiator_worker's own budget
