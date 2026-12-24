@@ -47,6 +47,56 @@ cd examples/training/grpo-verl-two-node
 
 `run.sh` additionally generates the SSH keypair of the run before calling `../../common/run_example.py`; see `../grpo-verl/README.md`'s "Run on Amazon EKS" and "Remove" sections, which apply unchanged (`KEEP=1`, `RESULT_DIR`, cleanup of the manifest's objects and the ConfigMap).
 
+## Weight-sync efficiency across model sizes and bucket sizes
+
+`run.sh` can pick the model and the weight-sync bucket size (`MODEL_HF_REPO`, `update_weights_bucket_megabytes`
+through `GRPO_ROLLOUT_OVERRIDES`), and `GRPO_TIMING_VARIANT` switches which of four patches on top of
+verl-hardware-plugin is applied (see "Known limits" below). These exist because of what a sweep across model
+sizes, bucket sizes and the plugin's own weight-sync code found on this hardware:
+
+- **Model size and bucket size do not change the effective bandwidth; only parallelism (TP) does.** Qwen3-0.6B
+  and Qwen3-1.7B (both TP=2, one device/one EFA interface per pod) synced at 1.29 GB/s and 1.40 GB/s
+  respectively -- the time scales with the bytes sent, not with some fixed per-sync cost. Doubling the bucket
+  size from 64 MiB to 128 MiB changed nothing (within measurement noise); 512 MiB failed outright with a NIXL
+  slot-registration size mismatch, not a resource limit. Dropping TP from 2 to 1 (one receiver instead of two)
+  doubled the wall-clock time for the same bytes, confirming TP is the knob that matters. `sleep_mode` and
+  `free_cache_engine` are rejected outright by the plugin on Trainium (`ValueError`, not a timeout). Qwen3-1.7B
+  at TP=2 also hit a Neuron HBM limit on the second training step (not weight-sync related); going past it, or
+  past Qwen3-1.7B to a larger model, needs TP>=4, which needs more than one Neuron device/EFA interface per
+  pod -- the last commit in this branch adds that (`GRPO_NEURON_DEVICES`).
+- **The bottleneck was never the EFA transfer itself.** Instrumenting the plugin's checkpoint-engine, NIXL
+  transport and receiving worker with timing logs (`patches/verl-hardware-plugin-timing.patch`) at steady
+  state (Qwen3-0.6B, 64 MiB buckets, TP=2) showed the NIXL RDMA transfer running at 19.4 GB/s -- 81% of the
+  single-EFA-interface NIXL peak this cluster had separately measured at 24 GB/s. The receiving side's
+  `slot.to("cpu")` step, which copies each received NIXL slot from Neuron HBM to a freshly allocated,
+  non-page-locked host buffer before applying it to the live model weights, accounted for 48.7% of the
+  receiver's time on its own -- the dominant cost, not the transfer.
+- **Two fixes, applied and measured on this same hardware.** `patches/verl-hardware-plugin-timing-fixed.patch`
+  reuses one host buffer across calls instead of allocating a new one every time: nixl_send_seconds dropped
+  from 1.170 s to 0.653 s (1.79x), effective bandwidth rose from 1.29 to 2.30 GB/s, with the sent byte count
+  unchanged (confirmed against the EFA counters). `patches/verl-hardware-plugin-timing-fixed2.patch` goes
+  further: weight fragments that cover a contiguous row range of the target tensor (most of them -- about 69%
+  in this workload) are copied device-to-device with no host round trip at all, since that copy pattern was
+  already safe; only the remaining, genuinely strided fragments (a fused QKV projection's column slice is the
+  common case) still go through the host. That raised the effective bandwidth to 3.28 GB/s (2.55x over the
+  unmodified baseline), and the host-staged fragments' own share of the receiver's time dropped to about 76%
+  of what had been a smaller total.
+- **The remaining host-staged (strided) fragments were deliberately not made device-direct.** The plugin's own
+  Neuron "lite" runtime comment (and a more advanced implementation of the same function the plugin's upstream
+  has in a separate, not-yet-released branch) says an eager device-to-device `copy_()` on that runtime ignores
+  the destination's stride and writes a flat run of elements instead -- corrupting data past the intended
+  column range, not just inside it. A standalone, NIXL/EFA-free single-device test (12 shapes from 16x8 to
+  2048x3072, 5 trials each) reproduced exactly that: the contiguous-row control group matched a CPU-computed
+  expected value in all 10 trials; every one of 60 strided trials corrupted data, 46% of the corrupted
+  elements landing outside the intended column range, and the corrupted values matched the "flat, stride-
+  ignoring write" prediction bit for bit in every trial. So this branch does not add a `fixed3` patch that
+  removes the host round trip entirely -- the data-corruption risk for strided writes on this runtime is real,
+  not theoretical. A follow-up, equally hardware-tested check found `index_copy_()` (a different kernel, not
+  subject to the same bug) gets every one of 36 trials bit-exact and about 6x faster than copying row by row,
+  making it a promising next step -- but only for the specific 2D, last-dimension-strided shape tested; porting
+  it into `apply_box()` would first need every strided shape that function actually sees enumerated and
+  checked the same way, which this branch does not attempt.
+
 ## Known limits
 
 Everything `../grpo-verl/README.md`'s Known limits section lists applies here too (the TransferQueue pin, the sampler guard, the EFA interface naming, `NEURON_SKIP_EFA_AFFINITY`, `neuron_nixl`'s one transport). In addition:
@@ -61,5 +111,5 @@ Everything `../grpo-verl/README.md`'s Known limits section lists applies here to
 
 | Date | Neuron SDK | Instance | Orchestrator | Containers | Upstream | Result | Verified in |
 |---|---|---|---|---|---|---|---|
-| 2026-12-23 | 2.34.0 | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3e…`) | verl-hardware-plugin `85af1ca`, verl v0.10.0 | 2 steps, grad norm 0.0 and 2.148, weights synced over NIXL/EFA every policy step (0, 1, 2), ~4.51 GiB moved each way between the two nodes' EFA interfaces with an exact sender/receiver byte match, 8 minutes | |
-| | | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` | verl-hardware-plugin `85af1ca`, verl v0.10.0 | | |
+| 2026-12-23 | 2.34.0 | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3e…`) | verl-hardware-plugin `85af1ca`, verl v0.10.0 | Qwen3-0.6B, `GRPO_NEURON_DEVICES=1` (default), 2 steps, grad norm 0.0 and 2.148, weights synced over NIXL/EFA every policy step (0, 1, 2), ~4.51 GiB moved each way between the two nodes' EFA interfaces with an exact sender/receiver byte match, 8 minutes | this PR |
+| 2026-12-24 | 2.34.0 | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3e…`) | verl-hardware-plugin `85af1ca`, verl v0.10.0 | Qwen3-4B, `GRPO_NEURON_DEVICES=8` (TP=8, 8 Neuron devices and 8 EFA interfaces per pod), 2 steps, grad norm 0.0 and 1.40, weights synced over NIXL/EFA every policy step, ~24.66 GiB moved each way between the two nodes' EFA interfaces with an exact sender/receiver byte match, 11 minutes | this PR |
