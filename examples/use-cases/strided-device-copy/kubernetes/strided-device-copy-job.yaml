@@ -1,14 +1,18 @@
 # Runs devcopy_test.py's 5 execution modes of a strided device-to-device copy_ on one Trainium2
 # chip under the normal, full torch-neuronx SDK runtime (not a lightweight/alternate runtime), then
 # prints the one [RESULT] line via result_line.py. The script comes from the ConfigMap
-# strided-device-copy-scripts, which run.sh creates.
+# strided-device-copy-scripts, which run.sh creates. devcopy_test.py itself spawns one subprocess
+# per mode (so TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS is only ever read by the
+# fallback_only mode's own fresh process, before that process imports torch_neuronx) -- five
+# separate device/driver handshakes, so this Job's deadline has more headroom than a single-process
+# run would need.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: strided-device-copy
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 1800
+  activeDeadlineSeconds: 2400
   template:
     metadata:
       labels:

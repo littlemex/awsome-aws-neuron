@@ -19,8 +19,10 @@ an inference engine's weight-loading path, which is outside this repository and 
    side-by-side comparison against `libtorch_neuronx_lite`'s own numbers.
 3. No implicit CPU fallback happened in any mode: `torch_neuronx.get_fallback_ops()` returned an
    empty list after every one of the 340 trials, and a full re-run with
-   `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` (which turns an implicit CPU fallback into a
-   hard error instead of letting it happen silently) completed with the same result.
+   `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` set (which restricts the framework's own
+   automatic CPU fallback to only ops that have no Neuron implementation at all -- narrower than
+   whatever fallback policy applies when the variable is unset, not a hard error on every fallback)
+   completed with the same result.
 
 ## What this checks
 
@@ -32,8 +34,8 @@ result against the identical computation on CPU, element-by-element, in the stor
 
 | Mode | What it does |
 | --- | --- |
-| `normal` | The plain strided `copy_` call |
-| `fallback_only` | The same call with `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` set |
+| `normal` | The plain strided `copy_` call, in a subprocess with `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS` unset |
+| `fallback_only` | The identical call, in a separate subprocess with `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` set before that subprocess imports `torch_neuronx` (the variable is read at import time, so this can only differ from `normal` across a process boundary -- see the module docstring) |
 | `workaround_contig_tmp` | Copies the source slice into a contiguous temporary tensor first, then writes that into the strided destination |
 | `workaround_row_loop` | Writes one row at a time instead of the whole 2-D slice at once |
 | `src_only_strided` | Strides the *read* side instead of the write side: `dst` is a fresh contiguous tensor, and a column slice of a larger `src` tensor is read into it |
@@ -61,8 +63,9 @@ export RESULT_DIR=$HOME/awsome-aws-neuron-results
 git clone https://github.com/littlemex/awsome-aws-neuron.git
 cd awsome-aws-neuron/examples/use-cases/strided-device-copy
 ./run.sh
-kubectl delete job strided-device-copy --ignore-not-found
-kubectl delete configmap strided-device-copy-scripts --ignore-not-found
+NS_FLAG=(); [ -n "${NAMESPACE:-}" ] && NS_FLAG=(--namespace "$NAMESPACE")
+kubectl "${NS_FLAG[@]}" delete job strided-device-copy --ignore-not-found
+kubectl "${NS_FLAG[@]}" delete configmap strided-device-copy-scripts --ignore-not-found
 ```
 
 `run.sh` already deletes the Job and ConfigMap itself when it ends; the two `kubectl delete` lines
@@ -80,15 +83,17 @@ full pod log to `$RESULT_DIR`.
 ## Result file
 
 `result.json` holds, per mode, the device-sanity probe, the aggregate summary (trial count, element
-count, mismatch count, whether any `get_fallback_ops()` call reported a CPU fallback), and the detail
-of any trial that actually mismatched (empty here, on every mode).
+count, mismatch count, whether any `get_fallback_ops()` call reported a CPU fallback), and
+`n_bad_cases_detail`: every trial that actually mismatched, strided or rows_only alike (empty here,
+on every mode).
 
 | Check | What it verifies | Expected |
 | --- | --- | --- |
-| `ran_on_neuron_device` | Every mode's device-sanity probe tensor round-tripped through the `neuron:0` device unchanged | `true` |
-| `rows_only_control_matches` | The non-strided rows_only control trials (where every mode runs them) had zero mismatches | `true` |
+| `ran_on_neuron_device` | Every mode's device-sanity probe tensor landed on, and round-tripped through, the `neuron:0` device (asserted in `device_sanity_check()`, not just recorded) | `true` |
+| `rows_only_control_matches` | The non-strided rows_only control trials (where any requested mode ran them) had zero mismatches. Only present in `checks` when at least one requested mode actually ran a rows_only trial -- a subset run that skips every mode with a control cannot make this pass by having nothing to check | `true` (when present) |
 | `all_elements_match` | Every trial, every mode, had zero mismatched elements | `true` |
 | `no_cpu_fallback_ops_any_mode` | `torch_neuronx.get_fallback_ops()` returned empty after every trial of every mode -- no op silently ran on CPU instead of the device | `true` |
+| `fallback_only_env_recorded_correctly` | The `fallback_only` mode's own subprocess actually had `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` set, and no other mode's subprocess had it set | `true` |
 | `scripts_match_checkout` | Added by `examples/common/run_example.py`: the script the pod ran hashes to the same SHA-256 as this checkout | `true` |
 
 ## Known limits

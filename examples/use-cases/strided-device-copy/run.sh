@@ -4,4 +4,4 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 exec python3 ../../common/run_example.py --job-file kubernetes/strided-device-copy-job.yaml --configmap strided-device-copy-scripts \
-  --file devcopy_test.py --timeout 1800
+  --file devcopy_test.py --timeout 2400

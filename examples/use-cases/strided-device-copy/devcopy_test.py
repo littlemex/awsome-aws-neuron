@@ -5,11 +5,22 @@ dst[:, col_start:col_start+col_width].copy_(src[src_offset_rows:src_offset_rows+
 shape a fused-QKV projection's column-range write takes. This script reproduces that pattern with
 12 strided shapes x 5 seeds = 60 trials, plus a 2-shape x 5-seed = 10-trial rows_only control (a
 plain, non-strided full-row copy_), across five execution modes: the plain op, the plain op again
-with TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1 (so an implicit CPU fallback would raise
-instead of silently happening), two workarounds (copy through a contiguous temporary; copy one row
-at a time), and a src_only_strided variant that strides the read side instead of the write side.
-Every trial compares the device result against the identical computation on CPU, element-by-element,
-in the stored bf16 dtype (no tolerance: copy_ does not round).
+with TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1 (which restricts the framework's own
+automatic CPU fallback to ops that have no Neuron implementation at all, narrower than whatever
+fallback policy applies when the variable is unset -- it does not turn every implicit fallback into
+a hard error), two workarounds (copy through a contiguous temporary; copy one row at a time), and a
+src_only_strided variant that strides the read side instead of the write side. Every trial compares
+the device result against the identical computation on CPU, element-by-element, in the stored bf16
+dtype (no tolerance: copy_ does not round).
+
+torch_neuronx reads TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS at import time, so the
+fallback_only mode is NOT just a different code path inside one process: the variable is set (and
+every other mode's is left unset) in a freshly spawned Python subprocess, before that subprocess
+imports torch_neuronx at all. Running everything in one process would make the variable's effect
+untestable (either every mode would share whatever value the Job happened to export, or setting it
+mid-process after torch_neuronx is already imported would do nothing). The default Job runs every
+mode as its own subprocess, each written as a small, self-contained result file this orchestrating
+process reads back.
 
 This is a from-scratch reimplementation, not a copy of anyone else's script: the shapes/seeds below
 were chosen to exercise the same kind of access pattern a fused-QKV write would, independent of any
@@ -20,9 +31,10 @@ Usage: python3 devcopy_test.py --result-file /work/result.json [--modes normal,f
 import argparse
 import json
 import os
+import subprocess
+import sys
+import tempfile
 import time
-
-import torch
 
 # ---------------------------------------------------------------------------
 # Test shapes: (rows, total_cols, col_start, col_width, src_offset_rows, seed_start), run at 5 seeds
@@ -52,7 +64,7 @@ ROWS_ONLY_SHAPES = [
 
 ALL_MODES = ("normal", "fallback_only", "workaround_contig_tmp", "workaround_row_loop", "src_only_strided")
 N_SEEDS = 5
-DTYPE = torch.bfloat16
+FALLBACK_ENV = "TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS"
 
 
 def build_strided_cases():
@@ -78,6 +90,7 @@ def get_device():
     CUDA-style eager backend (device_count/current_device/synchronize) as a PrivateUse1 backend
     named "neuron". The Job requests exactly one aws.amazon.com/neuron device, which the device
     plugin always exposes as local index 0 inside the container regardless of its global id."""
+    import torch
     import torch_neuronx
     if not torch_neuronx.device_count():
         raise RuntimeError("torch_neuronx.device_count() == 0; no neuron device visible")
@@ -85,14 +98,18 @@ def get_device():
 
 
 def device_sanity_check(device, tn):
+    import torch
     probe = torch.randn(4, 4, dtype=torch.bfloat16)
     probe_dev = probe.clone().to(device)
     tn.synchronize()
+    # Asserted, not just recorded: a probe tensor that landed anywhere but the requested device
+    # type fails the whole run immediately, rather than silently showing up as a passing check.
+    assert probe_dev.device.type == device.type, f"probe landed on {probe_dev.device}, not {device}"
     return dict(
         device_str=str(device), device_count=tn.device_count(), current_device=tn.current_device(),
-        probe_device_after_to=str(probe_dev.device),
+        probe_device_after_to=str(probe_dev.device), probe_device_type_asserted=True,
         probe_roundtrip_matches=bool(torch.equal(probe, probe_dev.cpu())),
-        fallback_only_for_unimplemented_env=os.environ.get("TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS"),
+        fallback_only_for_unimplemented_env=os.environ.get(FALLBACK_ENV),
     )
 
 
@@ -111,6 +128,8 @@ def copy_mode_workaround_row_loop(dst_dev, src_dev, rows, col_start, col_width, 
 
 
 def run_case(case, device, tn, mode):
+    import torch
+    dtype = torch.bfloat16
     rows, total_cols = case["rows"], case["total_cols"]
     col_start, col_width, src_offset_rows, seed = case["col_start"], case["col_width"], case["src_offset_rows"], case["seed"]
     torch.manual_seed(seed)
@@ -118,9 +137,11 @@ def run_case(case, device, tn, mode):
     if mode == "src_only_strided":
         # Strides the READ side instead of the write side: dst is a fresh contiguous (rows,
         # col_width) tensor; big_src is (rows, total_cols) and only a column slice of it is read.
-        big_src_cpu = torch.randn(rows, total_cols, dtype=torch.float32).to(DTYPE)
-        dst_dev = torch.zeros(rows, col_width, dtype=DTYPE).clone().to(device)
+        big_src_cpu = torch.randn(rows, total_cols, dtype=torch.float32).to(dtype)
+        dst_dev = torch.zeros(rows, col_width, dtype=dtype).clone().to(device)
         big_src_dev = big_src_cpu.clone().to(device)
+        assert dst_dev.device.type == device.type and big_src_dev.device.type == device.type, \
+            f"a trial tensor landed off-device: dst={dst_dev.device} src={big_src_dev.device}"
         tn.clear_op_tracking()
         dst_dev.copy_(big_src_dev[:, col_start:col_start + col_width])
         tn.synchronize()
@@ -133,9 +154,11 @@ def run_case(case, device, tn, mode):
                     src_offset_rows=src_offset_rows, seed=seed, rows_only=False, n_mismatch=n_mismatch,
                     n_out_of_window_mismatch=0, n_total_elements=rows * col_width, fallback_ops=fallback_ops)
 
-    dst_cpu = torch.randn(rows, total_cols, dtype=torch.float32).to(DTYPE)
-    src_cpu = torch.randn(src_offset_rows + rows, col_width, dtype=torch.float32).to(DTYPE)
+    dst_cpu = torch.randn(rows, total_cols, dtype=torch.float32).to(dtype)
+    src_cpu = torch.randn(src_offset_rows + rows, col_width, dtype=torch.float32).to(dtype)
     dst_dev, src_dev = dst_cpu.clone().to(device), src_cpu.clone().to(device)
+    assert dst_dev.device.type == device.type and src_dev.device.type == device.type, \
+        f"a trial tensor landed off-device: dst={dst_dev.device} src={src_dev.device}"
 
     tn.clear_op_tracking()
     if mode in ("normal", "fallback_only"):
@@ -180,23 +203,59 @@ def run_mode(mode, device, tn):
         n_rows_only_trials=len(rows_only), rows_only_mismatch=sum(r["n_mismatch"] for r in rows_only),
         n_strided_trials=len(strided), strided_mismatch=sum(r["n_mismatch"] for r in strided),
         strided_out_of_window_mismatch=sum(r["n_out_of_window_mismatch"] for r in strided),
-        n_bad_cases=sum(1 for r in strided if r["n_mismatch"] > 0),
+        n_bad_cases=sum(1 for r in results if r["n_mismatch"] > 0),
         all_elements_match=(sum(r["n_mismatch"] for r in results) == 0),
+        # None (not True) when this mode ran no rows_only trial at all, so a subset run (for
+        # example --modes src_only_strided) cannot make the aggregate rows_only check pass by
+        # having nothing to check.
         rows_only_control_matches=(sum(r["n_mismatch"] for r in rows_only) == 0) if rows_only else None,
         any_fallback_ops=any_fallback_ops, ran_entirely_on_device=(len(any_fallback_ops) == 0),
     )
-    bad_cases = [r for r in strided if r["n_mismatch"] > 0]
+    # Every mismatching trial, strided or rows_only control, not just the strided ones.
+    bad_cases = [r for r in results if r["n_mismatch"] > 0]
     return sanity, summary, bad_cases
+
+
+def run_single_mode_subprocess(mode: str) -> dict:
+    """Spawns a fresh `python3 devcopy_test.py --single-mode <mode>` so FALLBACK_ENV is only ever
+    read by that child's own torch_neuronx import -- never by a process that might already have
+    torch_neuronx imported under a different value, and never shared across modes."""
+    env = dict(os.environ)
+    if mode == "fallback_only":
+        env[FALLBACK_ENV] = "1"
+    else:
+        env.pop(FALLBACK_ENV, None)
+    with tempfile.NamedTemporaryFile(mode="r", suffix=".json", delete=False) as tmp:
+        tmp_path = tmp.name
+    try:
+        subprocess.run([sys.executable, os.path.abspath(__file__), "--single-mode", mode,
+                         "--result-file", tmp_path], env=env, check=True)
+        with open(tmp_path) as f:
+            return json.load(f)
+    finally:
+        os.unlink(tmp_path)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--modes", default=",".join(ALL_MODES))
     ap.add_argument("--result-file", default=os.environ.get("RL_RESULT_FILE", "/work/result.json"))
+    ap.add_argument("--single-mode", default=None,
+                     help="internal: run exactly this one mode in the current process and exit "
+                          "(used by the subprocess this script spawns per mode)")
     a = ap.parse_args()
-    modes = [m for m in a.modes.split(",") if m]
 
-    device, tn = get_device()
+    if a.single_mode:
+        device, tn = get_device()
+        sanity, summary, bad_cases = run_mode(a.single_mode, device, tn)
+        with open(a.result_file, "w") as f:
+            json.dump({"sanity": sanity, "summary": summary, "n_bad_cases_detail": bad_cases}, f)
+        return
+
+    modes = [m for m in a.modes.split(",") if m]
+    if not modes:
+        sys.exit("[ERROR] --modes resolved to an empty list; nothing would run")
+
     result = {
         "purpose": "strided device-to-device copy_ (dst[:, col_start:col_start+col_width].copy_(src[...])) "
                    "on the normal full torch-neuronx SDK runtime -- does it ever land the wrong values?",
@@ -204,19 +263,28 @@ def main():
         "modes": {},
     }
     for mode in modes:
-        sanity, summary, bad_cases = run_mode(mode, device, tn)
-        result["modes"][mode] = {"sanity": sanity, "summary": summary, "n_bad_cases_detail": bad_cases}
-        print(f"[MODE DONE] {mode}: {json.dumps(summary)}", flush=True)
+        mode_result = run_single_mode_subprocess(mode)
+        result["modes"][mode] = mode_result
+        print(f"[MODE DONE] {mode}: {json.dumps(mode_result['summary'])}", flush=True)
         with open(a.result_file, "w") as f:
             json.dump(result, f, indent=2)
 
     summaries = {m: d["summary"] for m, d in result["modes"].items()}
+    sanities = {m: d["sanity"] for m, d in result["modes"].items()}
+    rows_only_checked = [s["rows_only_control_matches"] for s in summaries.values() if s["rows_only_control_matches"] is not None]
     result["checks"] = {
-        "ran_on_neuron_device": all(d["sanity"]["probe_roundtrip_matches"] for d in result["modes"].values()),
-        "rows_only_control_matches": all(s["rows_only_control_matches"] in (True, None) for s in summaries.values()),
+        "ran_on_neuron_device": all(s["probe_device_type_asserted"] and s["probe_roundtrip_matches"]
+                                     for s in sanities.values()),
         "all_elements_match": all(s["all_elements_match"] for s in summaries.values()),
         "no_cpu_fallback_ops_any_mode": all(s["ran_entirely_on_device"] for s in summaries.values()),
+        "fallback_only_env_recorded_correctly": (
+            "fallback_only" not in sanities or sanities["fallback_only"]["fallback_only_for_unimplemented_env"] == "1"
+        ) and all(s["fallback_only_for_unimplemented_env"] != "1" for m, s in sanities.items() if m != "fallback_only"),
     }
+    # Only asserted when at least one requested mode actually ran a rows_only trial -- see
+    # run_mode()'s own comment on why "no control ran" must not read as "the control passed".
+    if rows_only_checked:
+        result["checks"]["rows_only_control_matches"] = all(rows_only_checked)
     with open(a.result_file, "w") as f:
         json.dump(result, f, indent=2)
     print(f"[DONE] devcopy_test modes={modes} checks={result['checks']}", flush=True)

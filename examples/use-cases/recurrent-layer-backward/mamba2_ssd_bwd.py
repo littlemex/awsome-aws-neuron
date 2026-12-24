@@ -26,13 +26,47 @@ import torch.nn.functional as F
 
 
 # ---------------------------------------------------------------------------
-# Verbatim from littlemex/vllm-neuron @ b794a079, vllm_neuron/model/nemotron_h/ssd.py.
-# License: Apache-2.0 (vllm-neuron's own license).
-# Full docstrings kept so provenance/behaviour notes travel with the code.
+# Verbatim from littlemex/vllm-neuron @ b794a079, vllm_neuron/model/nemotron_h/ssd.py
+# (that file's own header is "# SPDX-License-Identifier: Apache-2.0"; the repository's NOTICE
+# file reads:
+#
+#   Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+# Both functions' bodies, signatures, inline comments and docstrings are copied byte-for-byte.
+# The only change is mechanical: the source file's other, unrelated functions and the class whose
+# method calls them are not copied, since this example only needs these two standalone functions.
 # ---------------------------------------------------------------------------
 
 def segmented_causal_conv1d(xBC_t, conv_weight, conv_bias, kernel_size, groups,
                             conv_state=None, is_continuation=None, valid_len=None):
+    """Depthwise causal conv1d for (segmented) Mamba2 prefill. SINGLE SOURCE OF TRUTH shared by the
+    model (NemotronHMamba2Mixer.forward_prefill) and the CPU test, so the shipped conv-history carry
+    and the tested one cannot silently diverge.
+
+    xBC_t[b, conv_dim, seq] (conv_dim to avoid colliding with the Mamba2 C matrix). Returns
+    (conv_out[b, conv_dim, seq], new_conv_state[b, conv_dim, kernel_size-1]) where new_conv_state is
+    the last (kernel_size-1) RAW conv inputs carried to the next segment / decode.
+
+    conv_state is None for a single-shot prefill (fresh: a kernel_size-1 zero left-pad). For a
+    segment, conv_state is the previous segment's new_conv_state and is_continuation is a runtime
+    {0,1} mask (0 on the FIRST segment): the history is `conv_state * is_continuation`, so the first
+    segment degenerates to the fresh zero-left-pad and a continuation segment prepends the real
+    history. GRAPH-STATIC: no Python branch on a runtime value -- is_continuation is tensor arithmetic.
+
+    valid_len (runtime scalar tensor) is the number of REAL tokens; Neuron pads a prefill up to a
+    fixed bucket width with a contiguous suffix of pad tokens, so `seq` can exceed the real length.
+    new_conv_state must be the last (kernel_size-1) real conv inputs, NOT the padded tail. It is
+    gathered from cat(history, xBC_t) at indices `valid_len + [0..K-2]`: for a full (unpadded) segment
+    valid_len==seq and this is the last K-1 of xBC_t; for a padded segment it is the real tail; for a
+    segment shorter than K-1 the low indices fall into the (zero or history) prefix. valid_len=None
+    keeps the simple `last K-1` behaviour (CPU tests that build exact-length segments).
+    """
     K = kernel_size
     if conv_state is None:
         hist = torch.zeros(*xBC_t.shape[:-1], K - 1, dtype=xBC_t.dtype, device=xBC_t.device)
@@ -40,20 +74,34 @@ def segmented_causal_conv1d(xBC_t, conv_weight, conv_bias, kernel_size, groups,
     else:
         hist = conv_state.to(xBC_t.dtype) * is_continuation.to(xBC_t.dtype)
         out = F.conv1d(torch.cat([hist, xBC_t], dim=-1), conv_weight, conv_bias, groups=groups)
-    full = torch.cat([hist, xBC_t], dim=-1)
+    full = torch.cat([hist, xBC_t], dim=-1)                            # [b, conv_dim, (K-1)+seq]
     if valid_len is None:
-        new_conv_state = full[..., -(K - 1):]
+        new_conv_state = full[..., -(K - 1):]                          # always [b, conv_dim, K-1]
     else:
         idx = valid_len.reshape(()).long() + torch.arange(K - 1, device=xBC_t.device)
-        new_conv_state = torch.index_select(full, -1, idx)
+        new_conv_state = torch.index_select(full, -1, idx)             # real last K-1 (pad-safe)
     return out, new_conv_state
 
 
 def chunked_ssd_scan(x, B, C, dt, A, D, chunk_size, ssm_state0=None):
+    """Chunked Mamba2 SSD prefill. Splits the sequence into T = ceil(l / chunk_size) chunks and
+    replaces the single O(l^2) quadratic scan with two BOUNDED attention-form passes:
+
+      intra: each chunk's diagonal block (chunk_size x chunk_size), batched over T chunks
+      inter: state passing across chunks, solved in CLOSED FORM on the chunk axis (T x T)
+
+    No l-length Python loop (avoids neuronx-cc NCC_IFML902) and no strided chunk split -- the chunk
+    axis is a CONTIGUOUS reshape after right-padding l up to a multiple of chunk_size with dt=0
+    (avoids NCC_IBCG901). Compute/memory O(l * chunk_size + T^2). Mathematically identical to the
+    sequential 1-step recurrence and the quadratic form (test_chunked_ssd_matches_sequential).
+    Supports a prefix state ssm_state0[b,H,P,N], which enables continuation prefill.
+
+    Shapes: x[b,l,H,P], B/C[b,l,H,N], dt[b,l,H], A[H] (<=0), D[H]. Returns (y[b,l,H,P], h[b,H,P,N]).
+    """
     b, l, H, P = x.shape
     N = B.shape[-1]
     cs = chunk_size
-    if l <= 0:
+    if l <= 0:   # ValueError (not assert): survives `python -O`, which strips asserts.
         raise ValueError("chunked_ssd_scan requires a non-empty sequence")
     Lp = ((l + cs - 1) // cs) * cs
     T = Lp // cs
@@ -66,12 +114,14 @@ def chunked_ssd_scan(x, B, C, dt, A, D, chunk_size, ssm_state0=None):
         shp[1] = pad
         return torch.cat([t, torch.zeros(shp, dtype=t.dtype, device=t.device)], dim=1)
 
+    # Contiguous reshape into [b, T, chunk, ...] (NOT a strided view).
     xc = _pad(x).reshape(b, T, cs, H, P)
     Bc = _pad(B).reshape(b, T, cs, H, N)
     Cc = _pad(C).reshape(b, T, cs, H, N)
     dtc = _pad(dt).reshape(b, T, cs, H)
-    dt_src = dtc.permute(0, 1, 3, 2)
-    At = (torch.cumsum(dtc, dim=2) * A).permute(0, 1, 3, 2)
+    dt_src = dtc.permute(0, 1, 3, 2)                                  # [b,T,H,cs] weight at source
+    # In-chunk cumulative decay exponent A * cumsum(dt); <= 0 since A <= 0, dt >= 0.
+    At = (torch.cumsum(dtc, dim=2) * A).permute(0, 1, 3, 2)           # [b,T,H,cs]
 
     ar = torch.arange(cs, device=x.device)
     causal = (ar[:, None] >= ar[None, :])
@@ -169,16 +219,32 @@ def run_one(device_str, seq_len, steps, hidden, n_layers, H, P, N, chunk, vocab,
     model = TinyHybridLM(vocab, hidden, n_layers, H, P, N, chunk)
     model.load_state_dict(init_sd)
     model = model.to(dev).to(torch.bfloat16)
+    # A gross sanity check only -- it catches "model.to(dev) silently did nothing", not a CPU
+    # fallback of an individual op inside the forward/backward graph (a CPU-fallback op can copy
+    # its result back onto a device tensor without ever moving the parameter tensor itself; see
+    # fallback_ops/ran_entirely_on_device below, which is the real measurement for that).
+    assert all(p.device.type == dev.type for p in model.parameters()), (
+        f"model.to({dev}) did not move every parameter: "
+        f"{sorted({p.device.type for p in model.parameters()})}"
+    )
     model.train()
     opt = torch.optim.AdamW(model.parameters(), lr=lr)
     inp, tgt = make_data(seq_len, vocab, batch, period, seed=123)
     inp, tgt = inp.to(dev), tgt.to(dev)
+    assert inp.device.type == dev.type and tgt.device.type == dev.type, \
+        f"input tensors landed off-device: inp={inp.device} tgt={tgt.device}"
+
+    tn = None
+    if device_str == "neuron":
+        import torch_neuronx as tn
+        tn.clear_op_tracking()
 
     losses, step_times = [], []
     t_compile_start = time.time()
     for step in range(steps):
         t0 = time.time()
         logits = model(inp).float()
+        assert logits.device.type == dev.type, f"logits landed on {logits.device}, not {dev}"
         loss = F.cross_entropy(logits.reshape(-1, vocab), tgt.reshape(-1))
         opt.zero_grad()
         loss.backward()
@@ -188,6 +254,12 @@ def run_one(device_str, seq_len, steps, hidden, n_layers, H, P, N, chunk, vocab,
         losses.append(loss_val)
         step_times.append(dt_step)
         print(f"[{device_str}] seq_len={seq_len} step={step} loss={loss_val:.5f} step_s={dt_step:.2f}", flush=True)
+
+    fallback_ops = None
+    if tn is not None:
+        tn.synchronize()
+        fallback_ops = sorted(set(tn.get_fallback_ops()))
+
     device_seen = {p.device.type for p in model.parameters()}
     return {
         "losses": losses,
@@ -196,6 +268,8 @@ def run_one(device_str, seq_len, steps, hidden, n_layers, H, P, N, chunk, vocab,
         "first_step_s": step_times[0] if step_times else None,
         "steady_state_mean_s": (sum(step_times[1:]) / max(len(step_times) - 1, 1)) if len(step_times) > 1 else None,
         "param_device_types_seen": sorted(device_seen),
+        "fallback_ops": fallback_ops,
+        "ran_entirely_on_device": (fallback_ops == []) if fallback_ops is not None else None,
     }
 
 

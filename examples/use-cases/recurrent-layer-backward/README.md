@@ -11,9 +11,13 @@
    compiled and ran without any workaround on this chip; the source's own alternative branch
    (forward substitution) was never needed on the real run recorded below.
 3. No implicit CPU fallback happened in any configuration:
-   `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` (which turns an implicit CPU fallback into a
-   hard error instead of letting it happen silently) was set for the whole Job, and every
-   `model.parameters()` stayed on the `neuron` device type for every step of every configuration.
+   `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` (which restricts the framework's own
+   automatic CPU fallback to only ops that have no Neuron implementation at all, narrower than
+   whatever fallback policy applies when the variable is unset) was set for the whole Job, and
+   `torch_neuronx.get_fallback_ops()` reported zero CPU-fallback ops after every device run of every
+   configuration -- a tensor's `.device.type` staying `neuron` is not checked as proof of this,
+   since a CPU-fallback op can copy its result back onto a device tensor without ever moving the
+   parameter tensor itself.
 
 ## What this checks
 
@@ -28,14 +32,25 @@ initial weights, and compare the two loss trajectories step by step.
 | `gdn_bwd.py` (`chunk` kernel) | Gated DeltaNet chunked scan (`torch_chunk_gated_delta_rule`), used for training/prefill | [`huggingface/transformers`](https://github.com/huggingface/transformers) `@6368664`, `src/transformers/models/qwen3_next/modeling_qwen3_next.py` (Apache-2.0) | 512, 1024 | 60 |
 | `gdn_bwd.py` (`recurrent` kernel) | Gated DeltaNet recurrent scan (`torch_recurrent_gated_delta_rule`), intended for single-token decode but driven over the full sequence here to check that its backward also compiles | same source | 512, 1024 | 10 |
 
+`mamba2_ssd_bwd.py`'s two copied functions (`segmented_causal_conv1d`, `chunked_ssd_scan`) are an
+unmodified, byte-for-byte copy of the source, including both functions' own docstrings and inline
+comments; only the source file's other, unrelated functions and the class they are methods of are
+left out, since this example only needs these two standalone functions.
+
 Both scan functions are the "`fla` (flash-linear-attention) not installed" pure-PyTorch fallback
 path their source decorates with `@use_kernel_func_from_hub_with_fallback(..., "fla")` --
 einsum/matmul/cumsum/exp/masked_fill/a batched triangular solve, no NKI, no Triton. `gdn_bwd.py`
-makes one deliberate change versus the source: the source's
+makes four deliberate changes versus the source (every other line, including both functions'
+docstrings and inline comments, is unchanged -- see `gdn_bwd.py`'s own module docstring for the
+full, itemized list): the source's
 `if not is_torchdynamo_exporting(): solve_triangular else: <forward substitution>` branch is
 replaced by an explicit `ut_solve_mode` argument (both branches are still verbatim from the source)
 so the script can probe, once per run, which branch actually compiles on the target backend and use
-the same one for both the device and the CPU run.
+the same one for both the device and the CPU run; the source's `ACT2FN` activation registry import
+is replaced by a 1-entry local dict (`{"silu": F.silu}`, the only activation this script ever looks
+up); the two scan functions' `@use_kernel_func_from_hub_with_fallback(...)` decorators are dropped
+(their job -- dispatching to the optional `fla` package's fused kernel when installed -- is not
+wanted here); and PEP 604 union-type hints are dropped from their signatures (no behavior change).
 
 | File | Purpose |
 | --- | --- |
@@ -67,10 +82,16 @@ way an XLA-style backend would), that makes its per-step cost -- and especially 
 doubles as the warm-up -- scale with sequence length far more steeply than the chunk kernel's: 611 s
 for one `seq_len=1024` first step, versus 16 s for the chunk kernel at the same length. That cost is
 why this example limits the recurrent kernel to 10 steps (`--steps-recurrent`) while the chunk kernel
-runs 60 (`--steps-chunk`); the recurrent kernel's loss trajectory above is correspondingly a shorter,
-noisier sample -- in particular `seq_len=1024`'s step 9 diff (0.00467) is almost entirely one step's
-worth of bf16 rounding noise at a loss that has already reached the 1e-3 range, not a sign of the two
-runs diverging (the earlier steps of the same run track within 0.00015).
+runs 60 (`--steps-chunk`); the recurrent kernel's loss trajectory above is correspondingly a shorter
+sample. Its "max abs diff, first 5 steps" column is the largest of those five per-step gaps, not the
+last one: for `seq_len=1024` it occurs at step 1 (device 1.87736 vs. CPU 1.88203, diff 0.00467),
+where the loss itself is still 1.88 -- a roughly 0.25% relative gap, not a sign of the two runs
+diverging. The per-step diffs for this config are `[0.00003, 0.00467, 0.00145, 0.00016, 0.00004,
+0.00002, 0.00012, 0.00054, 0.00132, 0.00076]` for steps 0-9; every one of them, on every config this
+example ran, is well inside the two-regime bound `merge_results.py`'s
+`device_cpu_loss_diff_below_threshold` check applies (see "Result file" below) -- this example does
+not have evidence for what causes any individual step's gap, only that none of them is large enough
+to call the two runs different.
 
 ## Prerequisites
 
@@ -87,8 +108,9 @@ export RESULT_DIR=$HOME/awsome-aws-neuron-results
 git clone https://github.com/littlemex/awsome-aws-neuron.git
 cd awsome-aws-neuron/examples/use-cases/recurrent-layer-backward
 ./run.sh
-kubectl delete job recurrent-layer-backward --ignore-not-found
-kubectl delete configmap recurrent-layer-backward-scripts --ignore-not-found
+NS_FLAG=(); [ -n "${NAMESPACE:-}" ] && NS_FLAG=(--namespace "$NAMESPACE")
+kubectl "${NS_FLAG[@]}" delete job recurrent-layer-backward --ignore-not-found
+kubectl "${NS_FLAG[@]}" delete configmap recurrent-layer-backward-scripts --ignore-not-found
 ```
 
 `run.sh` already deletes the Job and ConfigMap itself when it ends; the two `kubectl delete` lines
@@ -116,18 +138,38 @@ and the full pod log to `$RESULT_DIR`.
 | Check | What it verifies | Expected |
 | --- | --- | --- |
 | `mamba2_all_configs_ran` | Every `mamba2_ssd_bwd.py` sequence length completed both the device and the CPU run without raising | `true` |
-| `mamba2_params_stayed_on_neuron` | Every device run's `model.parameters()` stayed `neuron`-typed for the whole run (no silent fallback to CPU) | `true` |
-| `mamba2_loss_decreased_all_configs` | Both the device and the CPU loss decreased from the first to the last step, for every sequence length | `true` |
-| `mamba2_device_cpu_loss_diff_below_threshold` | The device and CPU loss trajectories never differed by more than `loss_diff_threshold` (0.01), over the first 5 steps and the last-10-step mean | `true` |
+| `mamba2_no_cpu_fallback_ops` | Every device run's `torch_neuronx.get_fallback_ops()` (read around the whole training loop, cleared first) reported zero CPU-fallback ops | `true` |
+| `mamba2_loss_improved_all_configs` | Both the device and the CPU final-step loss fell under 10% of that run's first-step loss, for every sequence length | `true` |
+| `mamba2_device_cpu_loss_diff_below_threshold` | The device and CPU loss trajectories never differed by more than the two-regime bound below, compared at every step | `true` |
 | `gdn_all_configs_ran` | Same as `mamba2_all_configs_ran`, for every (`kernel`, `seq_len`) combination of `gdn_bwd.py` | `true` |
-| `gdn_params_stayed_on_neuron` | Same as `mamba2_params_stayed_on_neuron`, for `gdn_bwd.py` | `true` |
-| `gdn_loss_decreased_all_configs` | Same as `mamba2_loss_decreased_all_configs`, for `gdn_bwd.py` | `true` |
+| `gdn_no_cpu_fallback_ops` | Same as `mamba2_no_cpu_fallback_ops`, for `gdn_bwd.py` | `true` |
+| `gdn_loss_improved_all_configs` | Same as `mamba2_loss_improved_all_configs`, for `gdn_bwd.py` | `true` |
 | `gdn_device_cpu_loss_diff_below_threshold` | Same as `mamba2_device_cpu_loss_diff_below_threshold`, for `gdn_bwd.py` | `true` |
 | `scripts_match_checkout` | Added by `examples/common/run_example.py`: every script the pod ran hashes to the same SHA-256 as this checkout | `true` |
 
+A tensor's `.device.type` is not used as evidence of "no CPU fallback": a CPU-fallback op can copy
+its result back onto a device tensor without ever moving the tensor itself, so only
+`torch_neuronx.get_fallback_ops()` (read via `torch_neuronx.clear_op_tracking()` before the run and
+`get_fallback_ops()` after) is checked. `probe_ut_solve_mode()` in `gdn_bwd.py` applies the same
+`get_fallback_ops()` check, plus a direct comparison of the solved value and both gradients against
+an identical CPU computation, to the batched triangular solve specifically, before deciding whether
+`torch_chunk_gated_delta_rule` can use `ut_solve_mode="triangular_solve"` at all (see `gdn_bwd.py`'s
+own docstring on that function for the tolerance and its justification).
+
+`device_cpu_loss_diff_below_threshold`'s two-regime bound (`merge_results.py`): while either the
+device or the CPU loss for a step is still at or above 0.02, the two must agree within 5% relative;
+once both have dropped below 0.02, they must agree within an absolute 0.005 instead (below that
+point a relative comparison between two near-zero numbers stops being meaningful). The 5% figure
+comes from bf16's roughly 7-bit mantissa, a per-op unit roundoff of about 2^-8 (~0.39%), with more
+than 10x margin left for that error to compound across one training step's many ops; the 0.005
+figure sits comfortably above float32 accumulation noise and far below the gap a genuinely
+divergent run would show. Both numbers are chosen independently of this example's own measured
+loss diffs, not fit to them; every step of every configuration recorded under "Results" above falls
+inside this bound.
+
 `result.json`'s `mamba2_ssd_bwd` and `gated_delta_net_bwd` fields hold each script's own result
-verbatim (per-config losses, step times, the `ut_solve_probe` outcome, and the memory-snapshot
-best-effort fields below).
+verbatim (per-config losses, step times, fallback-op lists, the `ut_solve_probe` outcome, and the
+memory-snapshot best-effort fields below).
 
 ## Known limits
 

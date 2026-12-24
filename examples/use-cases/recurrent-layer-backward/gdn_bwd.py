@@ -13,11 +13,27 @@ installed" pure-PyTorch fallback path (decorated with
 @use_kernel_func_from_hub_with_fallback(..., "fla") in the source), i.e. einsum/matmul/exp/
 cumsum/masked_fill/a batched triangular solve -- no NKI, no Triton.
 
-The ONE deliberate modification vs. the source: torch_chunk_gated_delta_rule's
-`if not is_torchdynamo_exporting(): ... torch.linalg.solve_triangular(...) else: <forward
-substitution>` branch is replaced by an explicit `ut_solve_mode` argument so this script can pick
-whichever branch actually compiles on Neuron (both branches are verbatim from the source, lines
-522-532; nothing new was written for either branch). Everything else is unchanged.
+Every deliberate change vs. the source (every other line, including both functions' docstrings and
+inline comments, is unchanged):
+  1. torch_chunk_gated_delta_rule's `if not is_torchdynamo_exporting(): ... torch.linalg.
+     solve_triangular(...) else: <forward substitution>` branch (source lines 522-532) is replaced
+     by an explicit `ut_solve_mode` argument so this script can pick whichever branch actually
+     compiles on Neuron. Both branches' bodies are verbatim from the source; nothing new was
+     written for either one.
+  2. `ACT2FN` (source: `from ...activations import ACT2FN`, a large registry of every activation
+     transformers supports) is replaced by a 1-entry local dict `{"silu": F.silu}` -- the only entry
+     Qwen3NextRMSNormGated's forward() ever looks up here, since this script hardcodes `"silu"` and
+     never imports the rest of the `transformers` package.
+  3. The `@use_kernel_func_from_hub_with_fallback("chunk_gated_delta_rule", "fla")` /
+     `@use_kernel_func_from_hub_with_fallback("fused_recurrent_gated_delta_rule", "fla")`
+     decorators (source lines 423, 565) are dropped: that decorator's job is to call out to the
+     optional `fla` package's fused kernel when it is installed and fall back to the function body
+     below it otherwise; this script always wants the pure-PyTorch body, and does not install `fla`
+     or import the hub-dispatch machinery those decorators depend on.
+  4. PEP 604 union-type hints (`torch.Tensor | None`, `tuple[torch.Tensor, torch.Tensor | None]`)
+     are dropped from the two functions' signatures -- a mechanical simplification with no effect
+     on behavior, done so this file has no syntax requirement beyond what the rest of this example
+     already uses.
 
 The 2-layer GDN-only LM wrapping these functions, and the training loop, is new code (not from
 the source), same pattern as mamba2_ssd_bwd.py's TinyHybridLM.
@@ -41,8 +57,17 @@ import torch.nn.functional as F
 
 # ---------------------------------------------------------------------------
 # Verbatim from huggingface/transformers @ 6368664fd8ed7853c222ca878bb3210842a905a2,
-# src/transformers/models/qwen3_next/modeling_qwen3_next.py.
-# License: Apache-2.0 (transformers repo license).
+# src/transformers/models/qwen3_next/modeling_qwen3_next.py, which carries its own header:
+#
+#   Copyright 2025 The Qwen team, Alibaba Group and the HuggingFace Inc. team. All rights reserved.
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+# See the module docstring above for the full, itemized list of what was deliberately changed.
 # ---------------------------------------------------------------------------
 
 ACT2FN = {"silu": F.silu}
@@ -381,21 +406,71 @@ def make_data(seq_len, vocab, batch, period, seed):
 
 
 def probe_ut_solve_mode(device_str, chunk_size, H):
-    """Tries torch.linalg.solve_triangular (fwd+bwd) on a tiny batched unit-lower-triangular
-    system on the given device. Returns ("triangular_solve", None) on success, or
-    ("forward_substitution", "<exact error text>") if it raised."""
-    try:
-        dev = torch.device(device_str)
-        a = torch.eye(chunk_size, dtype=torch.float32, device=dev)
-        a = a.unsqueeze(0).unsqueeze(0).repeat(1, H, 1, 1)
-        tril_noise = torch.rand(1, H, chunk_size, chunk_size, device=dev) * 0.01
-        a = (a + tril_noise.tril(-1)).requires_grad_(True)
-        y = torch.rand(1, H, chunk_size, 8, device=dev, requires_grad=True)
+    """Checks whether torch.linalg.solve_triangular (fwd+bwd) is trustworthy on the given device,
+    for the same tiny batched unit-lower-triangular system torch_chunk_gated_delta_rule's
+    triangular_solve branch solves. Not raising is not enough by itself: a device backend can also
+    silently run the op (or its backward) on CPU and copy the result back (see run_one()'s own
+    comment on why a tensor's .device.type can't catch that), or it can run on-device but return a
+    wrong answer. So this probe additionally (a) clears and re-reads
+    torch_neuronx.get_fallback_ops() around the solve+backward when device_str == "neuron", and
+    (b) runs the IDENTICAL computation on CPU with the identical inputs and compares the solution x
+    and both gradients (a.grad, y.grad) against that CPU reference.
+
+    Tolerance: float32 carries about 7 decimal digits, and this system accumulates on the order of
+    chunk_size sequential operations (both in the solve and in its backward), so an absolute-or-
+    relative tolerance of 1e-3 leaves ample margin over the float32 rounding floor while still
+    catching a genuinely wrong result, which differs from the CPU reference by order 1, not order
+    1e-3.
+
+    Returns (mode, reason, detail):
+      mode   "triangular_solve" only if the op didn't raise, reported zero fallback ops, AND
+             matched the CPU reference within tolerance; "forward_substitution" otherwise (the
+             source's own alternative branch, lines 526-531, is used instead).
+      reason None on success; "exception" / "fallback_ops" / "mismatch" naming which check failed.
+      detail None on success; the exact traceback text / the non-empty fallback-ops list / a dict
+             of {tensor_name: max_abs_diff} for whichever of x, a_grad, y_grad exceeded tolerance.
+    """
+    torch.manual_seed(7)
+    a_cpu = torch.eye(chunk_size, dtype=torch.float32).unsqueeze(0).unsqueeze(0).repeat(1, H, 1, 1)
+    tril_noise = torch.rand(1, H, chunk_size, chunk_size) * 0.01
+    a_cpu = a_cpu + tril_noise.tril(-1)
+    y_cpu = torch.rand(1, H, chunk_size, 8)
+
+    def _solve(a, y):
+        a = a.clone().requires_grad_(True)
+        y = y.clone().requires_grad_(True)
         x = torch.linalg.solve_triangular(a, y, upper=False, unitriangular=True)
         x.sum().backward()
-        return "triangular_solve", None
+        return x.detach(), a.grad.detach(), y.grad.detach()
+
+    x_cpu, a_grad_cpu, y_grad_cpu = _solve(a_cpu, y_cpu)
+
+    try:
+        dev = torch.device(device_str)
+        tn = None
+        if device_str == "neuron":
+            import torch_neuronx as tn
+            tn.clear_op_tracking()
+        x_dev, a_grad_dev, y_grad_dev = _solve(a_cpu.to(dev), y_cpu.to(dev))
+        if tn is not None:
+            tn.synchronize()
+            fallback_ops = sorted(set(tn.get_fallback_ops()))
+            if fallback_ops:
+                return "forward_substitution", "fallback_ops", fallback_ops
+
+        tol_abs = tol_rel = 1e-3
+        candidates = {"x": (x_dev, x_cpu), "a_grad": (a_grad_dev, a_grad_cpu), "y_grad": (y_grad_dev, y_grad_cpu)}
+        bad = {}
+        for name, (dev_t, cpu_t) in candidates.items():
+            diff = (dev_t.cpu() - cpu_t).abs().max().item()
+            ref = cpu_t.abs().max().item()
+            if diff > max(tol_abs, tol_rel * ref):
+                bad[name] = diff
+        if bad:
+            return "forward_substitution", "mismatch", bad
+        return "triangular_solve", None, None
     except Exception:  # noqa: BLE001 -- we want the exact text, then fall back
-        return "forward_substitution", traceback.format_exc()
+        return "forward_substitution", "exception", traceback.format_exc()
 
 
 def run_one(device_str, kernel, ut_solve_mode, seq_len, steps, hidden, n_layers, H, P, chunk,
@@ -404,16 +479,32 @@ def run_one(device_str, kernel, ut_solve_mode, seq_len, steps, hidden, n_layers,
     model = TinyGDNLM(vocab, hidden, n_layers, H, P, chunk, kernel, ut_solve_mode)
     model.load_state_dict(init_sd)
     model = model.to(dev).to(torch.bfloat16)
+    # A gross sanity check only -- it catches "model.to(dev) silently did nothing", not a CPU
+    # fallback of an individual op inside the forward/backward graph (a CPU-fallback op can copy
+    # its result back onto a device tensor without ever moving the parameter tensor itself; see
+    # fallback_ops/ran_entirely_on_device below, which is the real measurement for that).
+    assert all(p.device.type == dev.type for p in model.parameters()), (
+        f"model.to({dev}) did not move every parameter: "
+        f"{sorted({p.device.type for p in model.parameters()})}"
+    )
     model.train()
     opt = torch.optim.AdamW(model.parameters(), lr=lr)
     inp, tgt = make_data(seq_len, vocab, batch, period, seed=123)
     inp, tgt = inp.to(dev), tgt.to(dev)
+    assert inp.device.type == dev.type and tgt.device.type == dev.type, \
+        f"input tensors landed off-device: inp={inp.device} tgt={tgt.device}"
+
+    tn = None
+    if device_str == "neuron":
+        import torch_neuronx as tn
+        tn.clear_op_tracking()
 
     losses, step_times = [], []
     t_compile_start = time.time()
     for step in range(steps):
         t0 = time.time()
         logits = model(inp).float()
+        assert logits.device.type == dev.type, f"logits landed on {logits.device}, not {dev}"
         loss = F.cross_entropy(logits.reshape(-1, vocab), tgt.reshape(-1))
         opt.zero_grad()
         loss.backward()
@@ -424,6 +515,12 @@ def run_one(device_str, kernel, ut_solve_mode, seq_len, steps, hidden, n_layers,
         step_times.append(dt_step)
         print(f"[{device_str}][{kernel}] seq_len={seq_len} step={step} loss={loss_val:.5f} step_s={dt_step:.2f}",
               flush=True)
+
+    fallback_ops = None
+    if tn is not None:
+        tn.synchronize()
+        fallback_ops = sorted(set(tn.get_fallback_ops()))
+
     device_seen = {p.device.type for p in model.parameters()}
     return {
         "losses": losses,
@@ -432,6 +529,8 @@ def run_one(device_str, kernel, ut_solve_mode, seq_len, steps, hidden, n_layers,
         "first_step_s": step_times[0] if step_times else None,
         "steady_state_mean_s": (sum(step_times[1:]) / max(len(step_times) - 1, 1)) if len(step_times) > 1 else None,
         "param_device_types_seen": sorted(device_seen),
+        "fallback_ops": fallback_ops,
+        "ran_entirely_on_device": (fallback_ops == []) if fallback_ops is not None else None,
     }
 
 
@@ -482,15 +581,16 @@ def main():
     except Exception as e:  # noqa: BLE001
         result["env"]["torch_neuronx_import_error"] = f"{type(e).__name__}: {e}"
 
-    # Decide, once, whether torch.linalg.solve_triangular (fwd+bwd) works on the "neuron" device.
-    # If not, fall back to the source's own alternative branch (forward substitution, source lines
-    # 526-531) and record the exact error that made us switch.
-    mode_neuron, err_neuron = probe_ut_solve_mode("neuron", a.chunk, H)
-    result["ut_solve_probe"]["neuron"] = {"mode": mode_neuron, "error": err_neuron}
-    print(f"[PROBE] neuron ut_solve_mode={mode_neuron}" + (f" (fallback reason below)" if err_neuron else ""),
+    # Decide, once, whether torch.linalg.solve_triangular (fwd+bwd) is trustworthy on the "neuron"
+    # device (no exception, zero CPU-fallback ops, and matches a CPU reference -- see
+    # probe_ut_solve_mode's own docstring). If not, fall back to the source's own alternative
+    # branch (forward substitution, source lines 526-531) and record exactly why we switched.
+    mode_neuron, reason_neuron, detail_neuron = probe_ut_solve_mode("neuron", a.chunk, H)
+    result["ut_solve_probe"]["neuron"] = {"mode": mode_neuron, "reason": reason_neuron, "detail": detail_neuron}
+    print(f"[PROBE] neuron ut_solve_mode={mode_neuron}" + (f" (reason: {reason_neuron})" if reason_neuron else ""),
           flush=True)
-    if err_neuron:
-        print(f"[PROBE] neuron solve_triangular error:\n{err_neuron}", flush=True)
+    if reason_neuron:
+        print(f"[PROBE] neuron solve_triangular {reason_neuron} detail:\n{detail_neuron}", flush=True)
     # CPU is only used as the ground-truth comparison, but use the SAME mode as device so the two
     # loss trajectories are directly comparable (both branches are mathematically equivalent).
     ut_solve_mode = mode_neuron
