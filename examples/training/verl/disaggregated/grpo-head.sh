@@ -4,7 +4,7 @@
 # cluster, waits for the rollout pod (grpo-worker.sh) to join it and to accept SSH, runs the
 # plugin's launcher by hand, reads both pods' EFA hardware counters before and after the run over
 # SSH (the same technique micro-benchmarks/nccom-test-efa/launcher.sh uses), and writes the result
-# file for ../../common/result_line.py.
+# file for ../../../common/result_line.py.
 #
 # "By hand": the plugin's own launcher, scripts/accelerators/neuron/run_neuron.sh, calls
 # verl.trainer.main_ppo with no ray_kwargs.ray_init.address, so verl's own ray.init() starts a new,

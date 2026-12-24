@@ -1,4 +1,4 @@
-"""Writes the result file of the two-node verl run, for ../../common/result_line.py.
+"""Writes the result file of the two-node verl run, for ../../../common/result_line.py.
 
 Combines examples/training/verl/colocated/verl_result.py's reading of the trainer's log (steps, gradient
 norm, reward, the weight-sync timing and the "neuron_nixl applied policy step" lines that prove the

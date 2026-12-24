@@ -7,11 +7,11 @@
 # the worker pod's EFA hardware counters over SSH with a keypair generated fresh for the run (see
 # run.sh), the same technique micro-benchmarks/nccom-test-efa uses, so the result records that both
 # nodes' EFA interfaces carried the weight sync, not only that the run completed.
-# The scripts come from the ConfigMap grpo-verl-two-node-scripts (see run.sh and the README).
+# The scripts come from the ConfigMap grpo-verl-disaggregated-scripts (see run.sh and the README).
 apiVersion: v1
 kind: Secret
 metadata:
-  name: grpo-verl-two-node-ssh
+  name: grpo-verl-disaggregated-ssh
 type: Opaque
 data:
   id_ed25519: GRPO_TWO_NODE_SSH_PRIVATE_KEY_B64
@@ -22,11 +22,11 @@ data:
 apiVersion: v1
 kind: Service
 metadata:
-  name: grpo-verl-two-node-head
+  name: grpo-verl-disaggregated-head
 spec:
   clusterIP: None
   selector:
-    app.kubernetes.io/name: grpo-verl-two-node
+    app.kubernetes.io/name: grpo-verl-disaggregated
     app.kubernetes.io/component: head
   ports:
     - port: 6379
@@ -37,11 +37,11 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: grpo-verl-two-node-worker
+  name: grpo-verl-disaggregated-worker
 spec:
   clusterIP: None
   selector:
-    app.kubernetes.io/name: grpo-verl-two-node
+    app.kubernetes.io/name: grpo-verl-disaggregated
     app.kubernetes.io/component: worker
   ports:
     - port: 22
@@ -50,9 +50,9 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: grpo-verl-two-node-worker
+  name: grpo-verl-disaggregated-worker
   labels:
-    app.kubernetes.io/name: grpo-verl-two-node
+    app.kubernetes.io/name: grpo-verl-disaggregated
     app.kubernetes.io/component: worker
 spec:
   backoffLimit: 0
@@ -60,7 +60,7 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: grpo-verl-two-node
+        app.kubernetes.io/name: grpo-verl-disaggregated
         app.kubernetes.io/component: worker
     spec:
       restartPolicy: Never
@@ -74,7 +74,7 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             - labelSelector:
                 matchLabels:
-                  app.kubernetes.io/name: grpo-verl-two-node
+                  app.kubernetes.io/name: grpo-verl-disaggregated
               topologyKey: kubernetes.io/hostname
       containers:
         - name: worker
@@ -92,7 +92,7 @@ spec:
                 fieldRef:
                   fieldPath: spec.nodeName
             - name: RAY_HEAD_ADDR
-              value: grpo-verl-two-node-head:6379
+              value: grpo-verl-disaggregated-head:6379
             - name: GRPO_WORKER_TIMEOUT
               value: "7100"
           resources:
@@ -116,10 +116,10 @@ spec:
       volumes:
         - name: scripts
           configMap:
-            name: grpo-verl-two-node-scripts
+            name: grpo-verl-disaggregated-scripts
         - name: ssh-keys
           secret:
-            secretName: grpo-verl-two-node-ssh
+            secretName: grpo-verl-disaggregated-ssh
             items:
               - key: id_ed25519.pub
                 path: id_ed25519.pub
@@ -135,9 +135,9 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: grpo-verl-two-node-head
+  name: grpo-verl-disaggregated-head
   labels:
-    app.kubernetes.io/name: grpo-verl-two-node
+    app.kubernetes.io/name: grpo-verl-disaggregated
     app.kubernetes.io/component: head
 spec:
   backoffLimit: 0
@@ -145,7 +145,7 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: grpo-verl-two-node
+        app.kubernetes.io/name: grpo-verl-disaggregated
         app.kubernetes.io/component: head
     spec:
       restartPolicy: Never
@@ -159,7 +159,7 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             - labelSelector:
                 matchLabels:
-                  app.kubernetes.io/name: grpo-verl-two-node
+                  app.kubernetes.io/name: grpo-verl-disaggregated
               topologyKey: kubernetes.io/hostname
       containers:
         - name: head
@@ -181,7 +181,7 @@ spec:
                 fieldRef:
                   fieldPath: spec.nodeName
             - name: GRPO_WORKER_HOST
-              value: grpo-verl-two-node-worker
+              value: grpo-verl-disaggregated-worker
           resources:
             requests:
               cpu: "10"
@@ -203,10 +203,10 @@ spec:
       volumes:
         - name: scripts
           configMap:
-            name: grpo-verl-two-node-scripts
+            name: grpo-verl-disaggregated-scripts
         - name: ssh-keys
           secret:
-            secretName: grpo-verl-two-node-ssh
+            secretName: grpo-verl-disaggregated-ssh
             items:
               - key: id_ed25519
                 path: id_ed25519
