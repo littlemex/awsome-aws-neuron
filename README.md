@@ -37,7 +37,7 @@ what actually exists today — not what is planned.
 | `architectures/` — SageMaker HyperPod (EKS/Slurm), AWS PCS, AWS ParallelCluster | Planned |
 | [`examples/training/`](./examples/training) — GRPO examples for plain PyTorch, TRL, miles, AReaL, SkyRL and verl on one trn2.3xlarge | In progress |
 | `examples/inference/` | Planned |
-| `examples/use-cases/` | Planned |
+| [`examples/use-cases/fp8-training-precision`](./examples/use-cases/fp8-training-precision) — FSDP2 training precision (BF16, FP32-master, torchao `Float8Linear`/`MXFP8Linear`) on one trn2.48xlarge chip | In progress |
 | [`micro-benchmarks/nki-roofline`](./micro-benchmarks/nki-roofline) — device time of DMA, matmul, activation, element-wise and MoE expert NKI kernels on one NeuronCore of a trn2.48xlarge | In progress |
 | `validation/` | Planned |
 | [`observability/neuron-observer`](./observability/neuron-observer) — Neuron Observer metrics in Prometheus and Grafana on Amazon EKS | In progress |

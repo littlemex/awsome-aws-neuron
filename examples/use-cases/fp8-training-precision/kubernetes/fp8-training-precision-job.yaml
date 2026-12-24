@@ -1,0 +1,93 @@
+# FSDP2 precision smoke test of examples/use-cases/fp8-training-precision on one Trainium2 chip: BF16,
+# FP32-master+BF16, torchao Float8Linear and torchao MXFP8Linear, each either running or raising
+# with the exact error recorded; a forward-only NKI nc_matmul micro-check with float8 operands on
+# this pod's real NeuronDevice (independent of any training framework's own gating), re-run once
+# more under UNSAFE_FP8FNCAST=1; and a probe of torchao's own Float8Linear/_scaled_mm dtype/scale
+# configuration space (which granularities and dtypes actually dispatch to Neuron's `_scaled_mm`,
+# with and without FSDP2). The scripts come from the ConfigMap fp8-training-precision-scripts, which
+# run.sh creates.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fp8-training-precision
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fp8-training-precision
+    spec:
+      restartPolicy: Never
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+        - key: fp8-training-precision
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: fp8-training-precision
+          image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8
+          env:
+            - name: RL_RESULT_FILE
+              value: /work/result.json
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              # Installs transformers (pinned, matching the sibling grpo-* examples'
+              # requirements.txt) and pandas/pyarrow (to read neuron-explorer's Instruction
+              # parquet table for the NKI matmul instruction-level dtype check). Does NOT install
+              # torchao: the DLC already ships it as the Neuron fork torchao-neuron (the one with
+              # the trn3-gated `neuron::` ops), and installing public PyPI torchao would shadow
+              # that fork and change what this example measures.
+              #
+              # Also installs the real `nrtpy` (confirmed on real hardware: this DLC ships a
+              # placeholder `nrtpy==0.0.1` from public PyPI that always raises "WRONG PACKAGE.
+              # Please install the package from Neuron Repository", which `nki.runtime` then
+              # reports as the misleading "nki.runtime is not available on this platform" --
+              # this is a missing dependency, not an actual platform limitation; without the
+              # real `nrtpy`, `nki.execute()` cannot run any kernel on real hardware here).
+              pip install --no-input --quiet transformers==5.27.1 pandas pyarrow
+              pip install --no-input --quiet --upgrade --extra-index-url https://pip.repos.neuron.amazonaws.com nrtpy==2.36.47+16ab5d80
+              pip list 2>/dev/null | grep -iE '^(torch|torch-neuronx|torchao|torchao-neuron|transformers) '
+              torchrun --nproc_per_node=4 /opt/fsdp2/fsdp2_precision.py --steps 5 --result-file /work/fsdp2-result.json
+              # Two processes, not one: a real run showed neuron-explorer capture cannot get any
+              # NeuronCores while the matmul process's own NKI session (phase 1) is still alive
+              # (it holds all 4 logical cores until the process exits) -- see
+              # nki_fp8_matmul_check.py's module docstring for the exact error.
+              python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json --profile --profile-root /work/nki-profile --capture-plan /work/nki-profile/capture-plan.json
+              python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json --capture-only --capture-plan /work/nki-profile/capture-plan.json
+              # One-shot check (no new process/profiling complexity needed): does
+              # UNSAFE_FP8FNCAST=1 change the float8_e4m3fn outcome? torch_neuronx's own
+              # `is_float8_e4m3_supported()` docstring (utils.py) says NKI casts
+              # torch.float8_e4m3fn to nl.float8_e4m3 at the input boundary under this flag --
+              # this re-run is the one real-hardware data point that confirms or refutes it for
+              # this script's own nc_matmul call.
+              UNSAFE_FP8FNCAST=1 python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-unsafe-fncast-result.json
+              python3 /opt/fsdp2/scale_config_probe.py --result-file /work/scale-probe-result.json --profile-root /work/scale-probe-profile --capture-plan /work/scale-probe-profile/capture-plan.json
+              python3 /opt/fsdp2/scale_config_probe.py --result-file /work/scale-probe-result.json --capture-only --capture-plan /work/scale-probe-profile/capture-plan.json
+              python3 /opt/fsdp2/merge_results.py /work/fsdp2-result.json /work/matmul-result.json /work/scale-probe-result.json /work/matmul-unsafe-fncast-result.json /work/result.json
+              python3 /opt/fsdp2/result_line.py /work/result.json /opt/fsdp2
+          resources:
+            limits:
+              aws.amazon.com/neuron: 1
+          volumeMounts:
+            - name: scripts
+              mountPath: /opt/fsdp2
+            - name: work
+              mountPath: /work
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: scripts
+          configMap:
+            name: fp8-training-precision-scripts
+        - name: work
+          emptyDir:
+            sizeLimit: 20Gi
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Gi
