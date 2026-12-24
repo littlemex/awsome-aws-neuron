@@ -37,7 +37,7 @@ what actually exists today — not what is planned.
 | `architectures/` — SageMaker HyperPod (EKS/Slurm), AWS PCS, AWS ParallelCluster | Planned |
 | [`examples/training/`](./examples/training) — GRPO examples for plain PyTorch, TRL, miles, AReaL, SkyRL and verl on one trn2.3xlarge | In progress |
 | `examples/inference/` | Planned |
-| `examples/use-cases/` | Planned |
+| [`examples/use-cases/rl-weight-sync-on-trainium`](./examples/use-cases/rl-weight-sync-on-trainium) — real-hardware check of miles' own NIXL weight-sync transport (LIBFABRIC / UCX TCP / UCX SRD) on two trn2.48xlarge over EFA | In progress |
 | [`micro-benchmarks/nki-roofline`](./micro-benchmarks/nki-roofline) — device time of DMA, matmul, activation, element-wise and MoE expert NKI kernels on one NeuronCore of a trn2.48xlarge | In progress |
 | `validation/` | Planned |
 | [`observability/neuron-observer`](./observability/neuron-observer) — Neuron Observer metrics in Prometheus and Grafana on Amazon EKS | In progress |
