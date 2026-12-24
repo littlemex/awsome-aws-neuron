@@ -94,7 +94,7 @@ Trainium/Inferentia live under `micro-benchmarks/`.
 
 | Name | Category | Usage |
 | --- | --- | --- |
-| [`nccom-test-efa`](./micro-benchmarks/nccom-test-efa) | Collective communication | Two-node `nccom-test` collective over EFA on two `trn2.3xlarge` nodes ([Issue #20](https://github.com/littlemex/awsome-aws-neuron/issues/20) step 6) |
+| [`nccom-tests`](./micro-benchmarks/nccom-tests) | Collective communication | Two-node `nccom-test` collective over EFA on two `trn2.48xlarge` nodes ([Issue #20](https://github.com/littlemex/awsome-aws-neuron/issues/20) step 6) |
 
 ## Contributing
 

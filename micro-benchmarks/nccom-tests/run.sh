@@ -5,7 +5,7 @@
 #   KUBE_CONTEXT, NAMESPACE, RESULT_DIR, KEEP=1 and ALLOW_DIRTY=1 are optional
 #   NCCOM_OP, NCCOM_WORKERS, NCCOM_MINBYTES, NCCOM_MAXBYTES, NCCOM_STEPFACTOR, NCCOM_DATATYPE,
 #     NCCOM_ITERS, NCCOM_WARMUP_ITERS override the nccom-test invocation (see
-#     kubernetes/nccom-test-efa.yaml); the defaults run one all-reduce rank per node, 1 KiB to
+#     kubernetes/nccom-tests.yaml); the defaults run one all-reduce rank per node, 1 KiB to
 #     1 GiB, fp32, 100 timed iterations after 20 warmup iterations (see README.md, "Why 100
 #     iterations").
 #   NCCOM_INSTANCE_TYPE, or each of NCCOM_NEURON_DEVICES, NCCOM_EFA_INTERFACES, NCCOM_POD_MEMORY
@@ -69,7 +69,7 @@ export NCCOM_POD_MEMORY=${NCCOM_POD_MEMORY:-$mem}
 export NCCOM_WORKERS_DEFAULT=${NCCOM_WORKERS_DEFAULT:-$workers}
 
 exec python3 ../../examples/common/run_example.py \
-  --job-file kubernetes/nccom-test-efa.yaml --job nccom-test-efa-launcher --configmap nccom-test-efa-scripts \
+  --job-file kubernetes/nccom-tests.yaml --job nccom-test-efa-launcher --configmap nccom-test-efa-scripts \
   --file launcher.sh --file worker.sh --file efa_iface.sh --file hw_counters.sh --file nccom_test_result.py \
   --placeholder NCCOM_TEST_SSH_PRIVATE_KEY_B64 --placeholder NCCOM_TEST_SSH_PUBLIC_KEY_B64 \
   --placeholder NCCOM_NEURON_DEVICES --placeholder NCCOM_EFA_INTERFACES --placeholder NCCOM_POD_MEMORY \

@@ -12,7 +12,7 @@
 | `efa_iface.sh` | Prints the `ibdev` name of every EFA interface the EFA device plugin gave this pod, one per line (the same technique as [`examples/training/grpo-verl/grpo.sh`](../../examples/training/grpo-verl/grpo.sh)); a trn2.3xlarge pod has one, a trn2.48xlarge pod has sixteen |
 | `hw_counters.sh` | Prints the hardware counters of the pod's EFA interface(s), summed over all of them |
 | `nccom_test_result.py` | Builds the result file from `nccom-test`'s own JSON report and the before/after counters |
-| `kubernetes/nccom-test-efa.yaml` | A Secret (the SSH keypair), a headless Service for the worker pod, and the two Jobs |
+| `kubernetes/nccom-tests.yaml` | A Secret (the SSH keypair), a headless Service for the worker pod, and the two Jobs |
 
 ## Why two Jobs, not one Indexed Job
 
@@ -30,7 +30,7 @@ mpi mode is the only way `nccom-test` starts ranks on another host; Open MPI's d
 
 ## Instance sizing
 
-`kubernetes/nccom-test-efa.yaml` has no instance type baked into it; `run.sh` sizes the two pods by reading the per-pod Neuron device count, EFA interface count, pod memory and default world size off a small table, keyed by the type of a schedulable Trainium node of the current `kubectl` context (`aws ec2 describe-instance-types`, not a number this example measured):
+`kubernetes/nccom-tests.yaml` has no instance type baked into it; `run.sh` sizes the two pods by reading the per-pod Neuron device count, EFA interface count, pod memory and default world size off a small table, keyed by the type of a schedulable Trainium node of the current `kubectl` context (`aws ec2 describe-instance-types`, not a number this example measured):
 
 | Instance | Neuron devices / pod | EFA interfaces / pod | Pod memory | Default world size (`NCCOM_WORKERS`) |
 |---|---|---|---|---|
@@ -44,7 +44,7 @@ Set `NCCOM_INSTANCE_TYPE` to use this table for a type other than the one detect
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
 git clone https://github.com/littlemex/awsome-aws-neuron.git
-cd awsome-aws-neuron/micro-benchmarks/nccom-test-efa
+cd awsome-aws-neuron/micro-benchmarks/nccom-tests
 ./run.sh
 ```
 
@@ -85,7 +85,7 @@ The result file ends with the example's checks:
 `run.sh` deletes the Jobs, the Service, the Secret and the ConfigMap when it ends. With `KEEP=1 ./run.sh` it keeps them for inspection; remove them afterwards with:
 
 ```bash
-kubectl delete -f kubernetes/nccom-test-efa.yaml
+kubectl delete -f kubernetes/nccom-tests.yaml
 kubectl delete configmap nccom-test-efa-scripts
 ```
 
@@ -101,5 +101,4 @@ kubectl delete configmap nccom-test-efa-scripts
 
 | Date | Neuron SDK | Instance | Orchestrator | Containers | Result | Verified in |
 |---|---|---|---|---|---|---|
-| | | trn2.3xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | | |
-| 2026-12-23 | 2.34.0 | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | Passed with no environment variables set (`NCCOM_INSTANCE_TYPE` and the four sizing settings all auto-detected); `max_bus_bandwidth_gbps` 146.9 GB/s at 256 MiB, 128 ranks (see "Why 100 iterations" for the fuller measurement) | |
+| 2026-12-23 | 2.34.0 | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | Passed with no environment variables set (`NCCOM_INSTANCE_TYPE` and the four sizing settings all auto-detected); `max_bus_bandwidth_gbps` 146.9 GB/s at 256 MiB, 128 ranks (see "Why 100 iterations" for the fuller measurement) | this PR |
