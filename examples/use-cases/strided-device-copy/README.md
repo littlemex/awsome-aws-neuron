@@ -64,6 +64,7 @@ git clone https://github.com/littlemex/awsome-aws-neuron.git
 cd awsome-aws-neuron/examples/use-cases/strided-device-copy
 ./run.sh
 NS_FLAG=(); [ -n "${NAMESPACE:-}" ] && NS_FLAG=(--namespace "$NAMESPACE")
+[ -n "${KUBE_CONTEXT:-}" ] && NS_FLAG+=(--context "$KUBE_CONTEXT")
 kubectl "${NS_FLAG[@]}" delete job strided-device-copy --ignore-not-found
 kubectl "${NS_FLAG[@]}" delete configmap strided-device-copy-scripts --ignore-not-found
 ```

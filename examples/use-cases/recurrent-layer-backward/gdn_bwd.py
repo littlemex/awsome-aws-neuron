@@ -13,8 +13,8 @@ installed" pure-PyTorch fallback path (decorated with
 @use_kernel_func_from_hub_with_fallback(..., "fla") in the source), i.e. einsum/matmul/exp/
 cumsum/masked_fill/a batched triangular solve -- no NKI, no Triton.
 
-Every deliberate change vs. the source (every other line, including both functions' docstrings and
-inline comments, is unchanged):
+Every deliberate change vs. the source (every other line, including inline comments, is
+unchanged; the docstrings are unchanged except for the addition listed in 5):
   1. torch_chunk_gated_delta_rule's `if not is_torchdynamo_exporting(): ... torch.linalg.
      solve_triangular(...) else: <forward substitution>` branch (source lines 522-532) is replaced
      by an explicit `ut_solve_mode` argument so this script can pick whichever branch actually
@@ -34,6 +34,9 @@ inline comments, is unchanged):
      are dropped from the two functions' signatures -- a mechanical simplification with no effect
      on behavior, done so this file has no syntax requirement beyond what the rest of this example
      already uses.
+  5. Two additions that go with change 1: torch_chunk_gated_delta_rule's docstring gains an
+     `ut_solve_mode` entry, and the new branch ends with `else: raise ValueError(...)` so that an
+     unknown mode fails instead of silently skipping the solve.
 
 The 2-layer GDN-only LM wrapping these functions, and the training loop, is new code (not from
 the source), same pattern as mamba2_ssd_bwd.py's TinyHybridLM.
@@ -464,7 +467,7 @@ def probe_ut_solve_mode(device_str, chunk_size, H):
         for name, (dev_t, cpu_t) in candidates.items():
             diff = (dev_t.cpu() - cpu_t).abs().max().item()
             ref = cpu_t.abs().max().item()
-            if diff > max(tol_abs, tol_rel * ref):
+            if not (diff <= max(tol_abs, tol_rel * ref)):
                 bad[name] = diff
         if bad:
             return "forward_substitution", "mismatch", bad

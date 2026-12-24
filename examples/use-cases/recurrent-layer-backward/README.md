@@ -40,8 +40,9 @@ left out, since this example only needs these two standalone functions.
 Both scan functions are the "`fla` (flash-linear-attention) not installed" pure-PyTorch fallback
 path their source decorates with `@use_kernel_func_from_hub_with_fallback(..., "fla")` --
 einsum/matmul/cumsum/exp/masked_fill/a batched triangular solve, no NKI, no Triton. `gdn_bwd.py`
-makes four deliberate changes versus the source (every other line, including both functions'
-docstrings and inline comments, is unchanged -- see `gdn_bwd.py`'s own module docstring for the
+makes four deliberate changes versus the source, plus two small additions that go with the first
+(an `ut_solve_mode` entry in the docstring and an `else: raise ValueError`); every other line is
+unchanged -- see `gdn_bwd.py`'s own module docstring for the
 full, itemized list): the source's
 `if not is_torchdynamo_exporting(): solve_triangular else: <forward substitution>` branch is
 replaced by an explicit `ut_solve_mode` argument (both branches are still verbatim from the source)
@@ -88,7 +89,7 @@ last one: for `seq_len=1024` it occurs at step 1 (device 1.87736 vs. CPU 1.88203
 where the loss itself is still 1.88 -- a roughly 0.25% relative gap, not a sign of the two runs
 diverging. The per-step diffs for this config are `[0.00003, 0.00467, 0.00145, 0.00016, 0.00004,
 0.00002, 0.00012, 0.00054, 0.00132, 0.00076]` for steps 0-9; every one of them, on every config this
-example ran, is well inside the two-regime bound `merge_results.py`'s
+example ran, is inside the bound `merge_results.py`'s
 `device_cpu_loss_diff_below_threshold` check applies (see "Result file" below) -- this example does
 not have evidence for what causes any individual step's gap, only that none of them is large enough
 to call the two runs different.
@@ -109,6 +110,7 @@ git clone https://github.com/littlemex/awsome-aws-neuron.git
 cd awsome-aws-neuron/examples/use-cases/recurrent-layer-backward
 ./run.sh
 NS_FLAG=(); [ -n "${NAMESPACE:-}" ] && NS_FLAG=(--namespace "$NAMESPACE")
+[ -n "${KUBE_CONTEXT:-}" ] && NS_FLAG+=(--context "$KUBE_CONTEXT")
 kubectl "${NS_FLAG[@]}" delete job recurrent-layer-backward --ignore-not-found
 kubectl "${NS_FLAG[@]}" delete configmap recurrent-layer-backward-scripts --ignore-not-found
 ```
@@ -140,11 +142,12 @@ and the full pod log to `$RESULT_DIR`.
 | `mamba2_all_configs_ran` | Every `mamba2_ssd_bwd.py` sequence length completed both the device and the CPU run without raising | `true` |
 | `mamba2_no_cpu_fallback_ops` | Every device run's `torch_neuronx.get_fallback_ops()` (read around the whole training loop, cleared first) reported zero CPU-fallback ops | `true` |
 | `mamba2_loss_improved_all_configs` | Both the device and the CPU final-step loss fell under 10% of that run's first-step loss, for every sequence length | `true` |
-| `mamba2_device_cpu_loss_diff_below_threshold` | The device and CPU loss trajectories never differed by more than the two-regime bound below, compared at every step | `true` |
+| `mamba2_device_cpu_loss_diff_below_threshold` | The device and CPU loss trajectories never differed by more than the bound below, compared at every step; NaN or inf fails | `true` |
 | `gdn_all_configs_ran` | Same as `mamba2_all_configs_ran`, for every (`kernel`, `seq_len`) combination of `gdn_bwd.py` | `true` |
 | `gdn_no_cpu_fallback_ops` | Same as `mamba2_no_cpu_fallback_ops`, for `gdn_bwd.py` | `true` |
 | `gdn_loss_improved_all_configs` | Same as `mamba2_loss_improved_all_configs`, for `gdn_bwd.py` | `true` |
 | `gdn_device_cpu_loss_diff_below_threshold` | Same as `mamba2_device_cpu_loss_diff_below_threshold`, for `gdn_bwd.py` | `true` |
+| `gdn_solve_triangular_verified_on_neuron` | `probe_ut_solve_mode()` chose `triangular_solve` on the Neuron device: the batched `torch.linalg.solve_triangular` ran with zero CPU-fallback ops and its value and both gradients matched CPU | `true` |
 | `scripts_match_checkout` | Added by `examples/common/run_example.py`: every script the pod ran hashes to the same SHA-256 as this checkout | `true` |
 
 A tensor's `.device.type` is not used as evidence of "no CPU fallback": a CPU-fallback op can copy
@@ -156,16 +159,14 @@ an identical CPU computation, to the batched triangular solve specifically, befo
 `torch_chunk_gated_delta_rule` can use `ut_solve_mode="triangular_solve"` at all (see `gdn_bwd.py`'s
 own docstring on that function for the tolerance and its justification).
 
-`device_cpu_loss_diff_below_threshold`'s two-regime bound (`merge_results.py`): while either the
-device or the CPU loss for a step is still at or above 0.02, the two must agree within 5% relative;
-once both have dropped below 0.02, they must agree within an absolute 0.005 instead (below that
-point a relative comparison between two near-zero numbers stops being meaningful). The 5% figure
-comes from bf16's roughly 7-bit mantissa, a per-op unit roundoff of about 2^-8 (~0.39%), with more
-than 10x margin left for that error to compound across one training step's many ops; the 0.005
-figure sits comfortably above float32 accumulation noise and far below the gap a genuinely
-divergent run would show. Both numbers are chosen independently of this example's own measured
-loss diffs, not fit to them; every step of every configuration recorded under "Results" above falls
-inside this bound.
+`device_cpu_loss_diff_below_threshold`'s bound (`merge_results.py`): at every step,
+`|device - cpu| <= 0.05 * max(device, cpu) + 0.002`. The 5% term comes from bf16's per-op unit
+roundoff of about 2^-8 (~0.39%), with more than 10x margin for that error to compound across one
+training step's many ops. The 0.002 term is about 0.06% of the initial loss (~3.5); it keeps the bound
+from turning into a relative test between two near-zero numbers. Its consequence: once both losses
+are below about 0.002, this check no longer asserts that they agree, so the final losses near 0.0003
+are compared only by eye in the table above. In the recorded run, the largest amount by which any
+step exceeded the 5% term alone was 0.0012 (`chunk`, `seq_len=1024`).
 
 `result.json`'s `mamba2_ssd_bwd` and `gated_delta_net_bwd` fields hold each script's own result
 verbatim (per-config losses, step times, fallback-op lists, the `ut_solve_probe` outcome, and the
