@@ -10,8 +10,11 @@ document from three sources:
 
 The run passes when the Job completed, the pod printed exactly one "[RESULT]" line with at least one check of the
 example, every check is true, and every script the pod ran has the SHA-256 of the file in the checkout. The document
-is written to $RESULT_DIR/<job>-result.json and printed; the logs of every pod of the manifest go beside it. Only the
-Python standard library, git and kubectl are needed.
+is written to $RESULT_DIR/<job>-result.json and printed; the logs of every pod of the manifest go beside it. If the
+pod also printed one "[DETAIL]" line (see result_line.py), its JSON is written beside the log too, as
+$RESULT_DIR/<job>-<timestamp>-detail.json, and "detail_file" in the result names it -- this is where an example puts
+step-by-step or dispatch-level records that would otherwise make the result itself too large to paste into a PR.
+Only the Python standard library, git and kubectl are needed.
 
 The manifest may hold several objects (a Service and two Jobs, for example). Every object in it is deleted before the
 run and, unless KEEP=1, after it, together with the ConfigMap.
@@ -231,13 +234,22 @@ def run() -> None:
 
         evidence_log = "".join(pod_log(p_, log_failed) for p_ in pods[job][-1:])
         log = evidence_log + "".join(pod_log(p_, log_failed) for j in jobs if j != job for p_ in pods[j][-1:])
-        log_file = out_dir / f"{job}-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        log_file = out_dir / f"{job}-{stamp}.log"
         log_file.write_text(log)
         result["log_file"] = log_file.name
         if log_failed:
             result["log_not_read"] = log_failed
         lines = [l for l in evidence_log.splitlines() if l.startswith("[RESULT] ")]
         pod_result = json.loads(lines[0][len("[RESULT] "):]) if len(lines) == 1 else {}
+        # An example may ship a "[DETAIL] <json>" line beside its one "[RESULT] <json>" line (see
+        # result_line.py): the step-by-step/dispatch-level records that would otherwise bloat the result
+        # file go here instead, written next to the log rather than pasted into a PR's Test Results.
+        detail_lines = [l for l in evidence_log.splitlines() if l.startswith("[DETAIL] ")]
+        if len(detail_lines) == 1:
+            detail_file = out_dir / f"{job}-{stamp}-detail.json"
+            detail_file.write_text(detail_lines[0][len("[DETAIL] "):] + "\n")
+            result["detail_file"] = detail_file.name
         shipped = {f.name: sha256(f) for f in files}
         example_checks = pod_result.pop("checks", {})
         checks = {**example_checks, "scripts_match_checkout": pod_result.pop("scripts_sha256", None) == shipped}
@@ -260,7 +272,8 @@ def run() -> None:
                 kubectl("delete", kind, name, "--ignore-not-found", "--wait=false", check=False)
             kubectl("delete", "configmap", a.configmap, "--ignore-not-found", check=False)
     print(result_file.read_text(), end="")
-    print(f"[RUN] result: {result_file}\n[RUN] full log: {log_file}")
+    detail_line = f"\n[RUN] detail: {out_dir / result['detail_file']}" if result.get("detail_file") else ""
+    print(f"[RUN] result: {result_file}\n[RUN] full log: {log_file}{detail_line}")
     if len(lines) != 1:
         print(f"[ERROR] the pod printed {len(lines)} [RESULT] lines; exactly one is expected")
     print("[OK] passed" if result["passed"] else "[ERROR] not passed; see the checks above and the full log")

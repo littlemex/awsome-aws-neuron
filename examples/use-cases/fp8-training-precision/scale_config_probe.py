@@ -808,7 +808,11 @@ def run_probe_phase1(a) -> None:
         "probe_scaled_mm": scaled_mm_fwd,
         "probe_scaled_mm_backward": scaled_mm_bwd,
         "probe_float8_linear_training": float8_linear,
-        "any_fp8_matmul_ran": any(r.get("ran") for r in scaled_mm_fwd) or any(r.get("ran") for r in float8_linear)
+        # True means only that a torch._scaled_mm/Float8Linear forward under an fp8-labeled config
+        # completed without raising -- not that the matmul it ran computed in FP8 (see README's "How to
+        # tell an FP8 matmul actually ran": the e5m2 cases that make this True dispatch plain
+        # aten.mm.default, and the tensorwise/rowwise decomposition upcasts to float32 before the @).
+        "any_fp8_labeled_config_forward_completed": any(r.get("ran") for r in scaled_mm_fwd) or any(r.get("ran") for r in float8_linear)
         or any(v.get("ran") for v in fsdp2_vs_no_fsdp2.values()),
         "capture_config": capture_config,
         "instruction_level_evidence": None,  # phase 2 (--capture-only) fills this in if captured
@@ -818,13 +822,13 @@ def run_probe_phase1(a) -> None:
     # implemented, e5m2's full config not dispatching) are real evidence, not a failed run, so
     # they stay as plain data under the top-level keys above instead of gating "passed".
     result["checks"] = {
-        "any_fp8_matmul_ran": result["any_fp8_matmul_ran"],
+        "any_fp8_labeled_config_forward_completed": result["any_fp8_labeled_config_forward_completed"],
         "no_fsdp2_and_with_fsdp2_same_outcome": fsdp2_vs_no_fsdp2.get("no_fsdp2", {}).get("ran")
         == fsdp2_vs_no_fsdp2.get("with_fsdp2", {}).get("ran"),
     }
     with open(a.result_file, "w") as f:
         json.dump(result, f, indent=2)
-    log(f"any_fp8_matmul_ran={result['any_fp8_matmul_ran']}; wrote {a.result_file}")
+    log(f"any_fp8_labeled_config_forward_completed={result['any_fp8_labeled_config_forward_completed']}; wrote {a.result_file}")
 
 
 def run_capture_only(a) -> None:
