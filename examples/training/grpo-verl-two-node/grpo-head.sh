@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The trainer pod's entry point for the two-node variant of examples/training/grpo-verl: builds the
+# The trainer pod's entry point for the two-node variant of examples/training/verl/colocated: builds the
 # same environment setup.sh builds for the single-node example, starts the head of a two-node Ray
 # cluster, waits for the rollout pod (grpo-worker.sh) to join it and to accept SSH, runs the
 # plugin's launcher by hand, reads both pods' EFA hardware counters before and after the run over

@@ -1,6 +1,6 @@
 """Writes the result file of the two-node verl run, for ../../common/result_line.py.
 
-Combines examples/training/grpo-verl/verl_result.py's reading of the trainer's log (steps, gradient
+Combines examples/training/verl/colocated/verl_result.py's reading of the trainer's log (steps, gradient
 norm, reward, the weight-sync timing and the "neuron_nixl applied policy step" lines that prove the
 rollout loaded weights that came over NIXL) with micro-benchmarks/nccom-test-efa/nccom_test_result.py's
 before/after EFA hardware-counter check and distinct-node check, which here must hold between the

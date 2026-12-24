@@ -4,7 +4,7 @@
 # creates one Python 3.12 environment with verl v0.10.0, TorchTitan Neuron and vLLM Neuron at the revisions of
 # its compat/neuron.json. verl itself is not changed. Then the GSM8K data and the model are prepared.
 #
-# Copy of examples/training/grpo-verl/setup.sh for the two-node example, with one addition: openssh
+# Copy of examples/training/verl/colocated/setup.sh for the two-node example, with one addition: openssh
 # (client and server), which grpo-head.sh and grpo-worker.sh use the same way
 # micro-benchmarks/nccom-test-efa/launcher.sh and worker.sh do, to read the other pod's EFA hardware
 # counters before and after the run.

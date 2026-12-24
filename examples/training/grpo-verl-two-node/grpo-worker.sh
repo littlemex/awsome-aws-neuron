@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The rollout pod's entry point for the two-node variant of examples/training/grpo-verl: builds the
+# The rollout pod's entry point for the two-node variant of examples/training/verl/colocated: builds the
 # same environment setup.sh builds for the single-node example, joins the Ray cluster grpo-head.sh
 # starts, and starts sshd so the head pod can read this pod's EFA hardware counters before and after
 # the run -- the same technique micro-benchmarks/nccom-test-efa/worker.sh uses to let its launcher

@@ -1,4 +1,4 @@
-# Two-node GRPO run of examples/training/grpo-verl: a head pod (the trainer, two logical NeuronCores
+# Two-node GRPO run of examples/training/verl/colocated: a head pod (the trainer, two logical NeuronCores
 # tensor-parallel) and a worker pod (the vLLM Neuron rollout, two logical NeuronCores tensor-parallel),
 # each with the whole Neuron device and the EFA interface of one trn2.48xlarge, on two different
 # nodes. The head pod starts a two-node Ray cluster and the worker pod joins it (see grpo-head.sh and
