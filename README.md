@@ -39,6 +39,8 @@ what actually exists today — not what is planned.
 | `examples/inference/` | Planned |
 | [`examples/use-cases/fp8-training-precision`](./examples/use-cases/fp8-training-precision) — FSDP2 training precision (BF16, FP32-master, torchao `Float8Linear`/`MXFP8Linear`) on one trn2.48xlarge chip | In progress |
 | [`examples/use-cases/rl-weight-sync-on-trainium`](./examples/use-cases/rl-weight-sync-on-trainium) — real-hardware check of miles' own NIXL weight-sync transport (LIBFABRIC / UCX TCP / UCX SRD) on two trn2.48xlarge over EFA | In progress |
+| [`examples/use-cases/strided-device-copy`](./examples/use-cases/strided-device-copy) — does a strided device-to-device `copy_` (a fused-QKV column-range write) land the right values under the normal torch-neuronx SDK runtime, on one trn2.48xlarge chip | In progress |
+| [`examples/use-cases/recurrent-layer-backward`](./examples/use-cases/recurrent-layer-backward) — does a hybrid model's recurrent-layer backward (Mamba2 SSD chunked scan, Gated DeltaNet chunk and recurrent scans) compile and converge, via plain PyTorch autograd, on one trn2.48xlarge chip | In progress |
 | [`micro-benchmarks/nki-roofline`](./micro-benchmarks/nki-roofline) — device time of DMA, matmul, activation, element-wise and MoE expert NKI kernels on one NeuronCore of a trn2.48xlarge | In progress |
 | [`micro-benchmarks/nccom-tests`](./micro-benchmarks/nccom-tests) — two-node EFA collective test (`nccom-test`) on two `trn2.48xlarge` | In progress |
 | [`micro-benchmarks/nixl-weight-transfer`](./micro-benchmarks/nixl-weight-transfer) — nixl RDMA weight-sync transfer over EFA on two trn2.48xlarge nodes: all 16 devices in parallel, and batched vs. per-tensor transfer of a ~400-tensor set | In progress |

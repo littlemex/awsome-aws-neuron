@@ -1,0 +1,60 @@
+# Runs mamba2_ssd_bwd.py (Mamba2 SSD chunked scan) and gdn_bwd.py (Gated DeltaNet chunk + recurrent
+# scan) back to back on one Trainium2 chip, each training a tiny 2-layer LM on device "neuron" and
+# again on "cpu" from the identical initial weights, merges both results with merge_results.py, and
+# prints the one [RESULT] line via result_line.py. The scripts come from the ConfigMap
+# recurrent-layer-backward-scripts, which run.sh creates. The Gated DeltaNet recurrent kernel (a
+# plain Python per-token loop, exercised here as a backward-compile check rather than for its
+# intended single-token decode use) dominates the Job's running time -- see this example's README.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: recurrent-layer-backward
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: recurrent-layer-backward
+    spec:
+      restartPolicy: Never
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: train
+          image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8
+          env:
+            - name: TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS
+              value: "1"
+            - name: RL_RESULT_FILE
+              value: /work/result.json
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              python3 /opt/recurrent/mamba2_ssd_bwd.py --seq-lens 512,1024 --steps 60 \
+                --hidden 256 --layers 2 --heads 4 --state 16 --chunk 128 --vocab 32 --batch 4 \
+                --result-file /work/mamba2-result.json
+              python3 /opt/recurrent/gdn_bwd.py --seq-lens 512,1024 --kernels chunk,recurrent \
+                --steps-chunk 60 --steps-recurrent 10 \
+                --hidden 256 --layers 2 --heads 4 --head-dim 64 --chunk 64 --vocab 32 --batch 4 \
+                --result-file /work/gdn-result.json
+              python3 /opt/recurrent/merge_results.py /work/mamba2-result.json /work/gdn-result.json /work/result.json
+              python3 /opt/recurrent/result_line.py /work/result.json /opt/recurrent
+          resources:
+            limits:
+              aws.amazon.com/neuron: 1
+          volumeMounts:
+            - name: scripts
+              mountPath: /opt/recurrent
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: scripts
+          configMap:
+            name: recurrent-layer-backward-scripts
+        - name: work
+          emptyDir:
+            sizeLimit: 5Gi

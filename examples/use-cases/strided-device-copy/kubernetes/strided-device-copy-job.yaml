@@ -1,0 +1,48 @@
+# Runs devcopy_test.py's 5 execution modes of a strided device-to-device copy_ on one Trainium2
+# chip under the normal, full torch-neuronx SDK runtime (not a lightweight/alternate runtime), then
+# prints the one [RESULT] line via result_line.py. The script comes from the ConfigMap
+# strided-device-copy-scripts, which run.sh creates.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: strided-device-copy
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: strided-device-copy
+    spec:
+      restartPolicy: Never
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: strided-device-copy
+          image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8
+          env:
+            - name: RL_RESULT_FILE
+              value: /work/result.json
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              python3 /opt/devcopy/devcopy_test.py --result-file /work/result.json
+              python3 /opt/devcopy/result_line.py /work/result.json /opt/devcopy
+          resources:
+            limits:
+              aws.amazon.com/neuron: 1
+          volumeMounts:
+            - name: scripts
+              mountPath: /opt/devcopy
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: scripts
+          configMap:
+            name: strided-device-copy-scripts
+        - name: work
+          emptyDir:
+            sizeLimit: 5Gi
