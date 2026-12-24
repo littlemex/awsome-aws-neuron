@@ -25,7 +25,7 @@ The plugin's installer pins every package: verl v0.10.0, TorchTitan Neuron `rele
 
 ## Prerequisites
 
-- An Amazon EKS cluster with a trn2.3xlarge node group that has its EFA interface attached, for example from [`architectures/amazon-eks`](../../../architectures/amazon-eks/) with `EFA_INTERFACES=1`, and `kubectl` pointing at it. The node advertises `aws.amazon.com/neuron` (Neuron device plugin) and `vpc.amazonaws.com/efa` (EFA device plugin). The pod requests the whole Neuron device and the EFA interface, and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint.
+- An Amazon EKS cluster with a trn2.3xlarge node group that has its EFA interface attached, for example from [`architectures/amazon-eks`](../../../../architectures/amazon-eks/) with `EFA_INTERFACES=1`, and `kubectl` pointing at it. The node advertises `aws.amazon.com/neuron` (Neuron device plugin) and `vpc.amazonaws.com/efa` (EFA device plugin). The pod requests the whole Neuron device and the EFA interface, and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint.
 - NIXL has no transport but EFA here, also within one node: without `vpc.amazonaws.com/efa` the pod stays `Pending`, and `setup.sh` stops when no EFA device is in the pod.
 - The container runtime gives containers an unlimited memlock limit; `setup.sh` checks it first. The Job requests 10 CPUs and 110 GiB of memory and mounts a 32 GiB memory-backed `/dev/shm`.
 - Outbound internet access from the node, to clone the plugin and its pinned sources from GitHub, install packages from PyPI, the Neuron pip repository and NVIDIA's Ubuntu repository (the CUDA driver stub), and download [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) (Apache-2.0) and [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) from Hugging Face.
@@ -33,7 +33,7 @@ The plugin's installer pins every package: verl v0.10.0, TorchTitan Neuron `rele
 
 ## Run on Amazon EKS
 
-`run.sh` creates the ConfigMap with the scripts, applies the manifest on the current `kubectl` context, waits for the Job, and writes `grpo-verl-result.json` and the pod's log to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). Keep `RESULT_DIR` outside the checkout, because `run.sh` refuses to run on uncommitted changes.
+`run.sh` creates the ConfigMap with the scripts, applies the manifest on the current `kubectl` context, waits for the Job, and writes `grpo-verl-result.json` and the pod's log to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../../common/) for every field). Keep `RESULT_DIR` outside the checkout, because `run.sh` refuses to run on uncommitted changes.
 
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results

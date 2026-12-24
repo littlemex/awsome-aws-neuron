@@ -1,4 +1,4 @@
-"""Writes the result file of the verl run from its log, for ../../common/result_line.py.
+"""Writes the result file of the verl run from its log, for ../../../common/result_line.py.
 
 verl's console logger prints one "step:N - key:value - ..." line per step, with 'actor/grad_norm', 'critic/score/mean'
 (the mean GSM8K reward of the step) and 'timing_s/update_weights' (the time of the weight sync into the vLLM Neuron
