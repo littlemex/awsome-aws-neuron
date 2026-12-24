@@ -9,9 +9,13 @@ arg, the inner-dtype unwrap) that are real evidence but, pasted in full, would m
 result thousands of lines long -- AGENTS.md's "Accountability" asks for a result file "a few dozen
 lines". So this script keeps only the few fields the README's conclusions actually cite (did it run,
 what raised, the final step, which ops were dispatched, one sample of the inner dtype they carried)
-at the top level, and nests everything else under "detail": `result_line.py` sees that key and
-prints it as its own "[DETAIL]" line, which `run_example.py` writes beside the log instead of
-pasting it into the result.
+in the result file it writes, and prints everything else to stdout as one "[FP8-DETAIL] <json>"
+line instead -- `run_example.py` (unmodified; this is examples/common's existing, documented
+behavior) writes every line the pod printed into the one full log beside the result, so that line is
+where the step-by-step/dispatch-level records live, not pasted into any PR. This script also probes
+the `torchao`/`torchao-neuron`/`torchtitan-neuron` versions itself (under "example_packages" in the
+result), rather than adding them to examples/common's shared `PACKAGES` list: those three names are
+specific to this one example, not something every example should carry.
 
   python3 merge_results.py fsdp2-result.json matmul-result.json scale-probe-result.json \\
       matmul-unsafe-fncast-result.json result.json
@@ -19,6 +23,16 @@ pasting it into the result.
 
 import json
 import sys
+from importlib import metadata
+
+EXAMPLE_PACKAGES = ("torchao", "torchao-neuron", "torchtitan-neuron")
+
+
+def _version(name: str):
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
 
 
 def _last(seq: list, default=None):
@@ -163,14 +177,19 @@ def main() -> None:
         "nki_fp8_matmul_check": matmul_summary,
         "scale_config_probe": probe_summary,
         "unsafe_fp8fncast_e4m3fn_now_runs": unsafe_fncast.get("dtypes", {}).get("float8_e4m3fn", {}).get("ran"),
+        "example_packages": {n: v for n in EXAMPLE_PACKAGES if (v := _version(n))},
         "checks": {**fsdp2.get("checks", {}),
                    **{f"matmul_{k}": v for k, v in matmul.get("checks", {}).items()},
                    **{f"scaleprobe_{k}": v for k, v in probe.get("checks", {}).items()}},
-        "detail": {"fsdp2_precision": fsdp2_detail, "nki_fp8_matmul_check": matmul_detail,
-                   "nki_fp8_matmul_check_unsafe_fp8fncast": unsafe_detail, "scale_config_probe": probe_detail},
     }
     with open(out_file, "w") as f:
         json.dump(merged, f)
+
+    # The step-by-step/dispatch-level records "merged" above omits: printed to stdout, not written
+    # to out_file, so run_example.py's existing (unmodified) full-log capture is where they land.
+    detail = {"fsdp2_precision": fsdp2_detail, "nki_fp8_matmul_check": matmul_detail,
+              "nki_fp8_matmul_check_unsafe_fp8fncast": unsafe_detail, "scale_config_probe": probe_detail}
+    print("[FP8-DETAIL] " + json.dumps(detail, separators=(",", ":")), flush=True)
 
 
 if __name__ == "__main__":
