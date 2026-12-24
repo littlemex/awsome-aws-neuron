@@ -111,4 +111,4 @@ of any trial that actually mismatched (empty here, on every mode).
 
 | Date | Neuron SDK | Instance | LNC | Orchestrator | Container image digest | Result | Verified in |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | 2.34.0 | `trn2.48xlarge` node, 1 `aws.amazon.com/neuron` device requested (one chip) | LNC2 | Amazon EKS 1.36 | `public.ecr.aws/neuron/torch-neuronx@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8` | 340/340 trials matched CPU exactly, 0 CPU-fallback ops in any mode, `passed: true` | this PR |
+| 2026-12-24 | 2.34.0 | `trn2.48xlarge` node, 1 `aws.amazon.com/neuron` device requested (one chip) | LNC2 | Amazon EKS 1.36 | `public.ecr.aws/neuron/torch-neuronx@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8` | 340/340 trials matched CPU exactly, 0 CPU-fallback ops in any mode, `passed: true` | commit `2be1221` (`tree_clean: true`) |

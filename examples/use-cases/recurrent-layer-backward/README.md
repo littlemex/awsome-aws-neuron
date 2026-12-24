@@ -53,19 +53,19 @@ below:
 
 | Scan | Seq len | First step (compile included) | Steady-state step | Final device loss | Final CPU loss | Max abs diff, first 5 steps |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Mamba2 SSD | 512 | 9.12 s | ~0.03 s | 0.00027 (step 59) | 0.00027 (step 59) | 0.00065 |
-| Mamba2 SSD | 1024 | 8.55 s | ~0.03 s | 0.00027 (step 59) | 0.00027 (step 59) | 0.00156 |
-| GDN chunk | 512 | 14.37 s | ~0.27 s | 0.00032 (step 59) | 0.00033 (step 59) | 0.00029 |
-| GDN chunk | 1024 | 16.98 s | ~0.51 s | 0.00032 (step 59) | 0.00033 (step 59) | 0.00241 |
-| GDN recurrent | 512 | 310.70 s | ~3.16 s | 0.00177 (step 9) | 0.00180 (step 9) | 0.00191 |
-| GDN recurrent | 1024 | 552.11 s | ~7.10 s | 0.00259 (step 9) | 0.00183 (step 9) | 0.00467 |
+| Mamba2 SSD | 512 | 9.06 s | ~0.03 s | 0.00027 (step 59) | 0.00027 (step 59) | 0.00065 |
+| Mamba2 SSD | 1024 | 8.68 s | ~0.03 s | 0.00027 (step 59) | 0.00027 (step 59) | 0.00156 |
+| GDN chunk | 512 | 12.23 s | ~0.26 s | 0.00032 (step 59) | 0.00033 (step 59) | 0.00029 |
+| GDN chunk | 1024 | 15.72 s | ~0.51 s | 0.00032 (step 59) | 0.00033 (step 59) | 0.00242 |
+| GDN recurrent | 512 | 238.69 s | ~3.00 s | 0.00177 (step 9) | 0.00180 (step 9) | 0.00192 |
+| GDN recurrent | 1024 | 610.56 s | ~6.71 s | 0.00259 (step 9) | 0.00183 (step 9) | 0.00467 |
 
 The GDN recurrent kernel drives the scan with a plain Python `for` loop over every token, so it
 issues one token's worth of small device ops per iteration instead of looping once per chunk. On this
 backend (ops are dispatched to the device one at a time, not compiled once into a single graph the
 way an XLA-style backend would), that makes its per-step cost -- and especially its first step, which
-doubles as the warm-up -- scale with sequence length far more steeply than the chunk kernel's: 552 s
-for one `seq_len=1024` first step, versus 17 s for the chunk kernel at the same length. That cost is
+doubles as the warm-up -- scale with sequence length far more steeply than the chunk kernel's: 611 s
+for one `seq_len=1024` first step, versus 16 s for the chunk kernel at the same length. That cost is
 why this example limits the recurrent kernel to 10 steps (`--steps-recurrent`) while the chunk kernel
 runs 60 (`--steps-chunk`); the recurrent kernel's loss trajectory above is correspondingly a shorter,
 noisier sample -- in particular `seq_len=1024`'s step 9 diff (0.00467) is almost entirely one step's
@@ -151,4 +151,4 @@ best-effort fields below).
 
 | Date | Neuron SDK | Instance | LNC | Orchestrator | Container image digest | Result | Verified in |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | 2.34.0 | `trn2.48xlarge` node, 1 `aws.amazon.com/neuron` device requested (one chip) | LNC2 | Amazon EKS 1.36 | `public.ecr.aws/neuron/torch-neuronx@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8` | Mamba2 SSD and both GDN kernels ran and converged at both sequence lengths, `ut_solve_mode=triangular_solve` (no fallback to forward substitution needed), 0 CPU fallback ops, `passed: true` | this PR |
+| 2026-12-24 | 2.34.0 | `trn2.48xlarge` node, 1 `aws.amazon.com/neuron` device requested (one chip) | LNC2 | Amazon EKS 1.36 | `public.ecr.aws/neuron/torch-neuronx@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8` | Mamba2 SSD and both GDN kernels ran and converged at both sequence lengths, `ut_solve_mode=triangular_solve` (no fallback to forward substitution needed), 0 CPU fallback ops, `passed: true` | commit `adf402e` (`tree_clean: true`) |
