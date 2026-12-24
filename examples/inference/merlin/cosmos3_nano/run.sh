@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Runs merlin's Cosmos3-Nano Generator end to end on one trn2.3xlarge chip and writes cosmos3-nano-result.json.
+# This is an offline T2I generation smoke test, not a served endpoint.
+#
+# This is a single EC2 instance with no Kubernetes, so it does not go through ../../../common/run_example.py
+# (that tool collects its evidence from a kubectl context); write_result.py collects the same evidence directly
+# on the host instead. See the README's "Verified environment" table for Orchestrator: EC2.
+#
+#   ./run.sh
+#
+# Environment (all optional; shown values are the defaults):
+#   VENV_PYTHON=/opt/aws_neuronx_venv_pytorch_inference_vllm_0_32_0_1_4_0/bin/python3
+#       The Neuron venv already on the instance -- specifically the vLLM inference venv, not the torch_neuronx
+#       training one (see "Prerequisites" in the README for why). Not modified beyond `pip install -e` of
+#       merlin's own extras; torch, torch_neuronx, numpy and libtorch_neuronx_lite are pinned to their
+#       already-installed versions for that install (see check_stack_unchanged below) so that running this
+#       example does not change a venv that other work on the same instance also uses.
+#   MERLIN_REPO=$HOME/awsome-aws-neuron-merlin-checkout   where merlin is (or will be) checked out
+#   MERLIN_COMMIT=305ac2a5529eae006a82f22d624bbcb1d8c5d7f21668a2aeff9a18eb0427648c
+#       pinned commit of https://github.com/uw-syfi/merlin (Apache-2.0). This is a 64-character ID, not a typo:
+#       merlin's GitHub repository uses the sha256 object format, not the usual 40-character sha1. Re-verify
+#       this pin (merlin/serving/cosmos3_nano has not changed since) before trusting an old copy of this file.
+#   MODEL_PATH=$HOME/cosmos3-nano-weights  where the nvidia/Cosmos3-Nano checkpoint is (or will be) placed
+#   MODEL_REVISION=2cb71cf6eccc2a8146b1fe1de958835cdb6266d1   pinned revision of the HF Hub repo
+#   RESULT_DIR=$HOME/awsome-aws-neuron-results
+#   ALLOW_DIRTY=1   run even with uncommitted changes under this example directory; the result then has tree_clean: false
+#
+# Set these two only on an instance with no outbound internet access (see "Restricted networks" in the README);
+# otherwise merlin's extras come from PyPI and the weights from the Hugging Face Hub as usual:
+#   WHEELS_PRESIGNED_URL    a GET URL for a .tar.gz of wheels for merlin's ".[cosmos3_nano,cosmos3_nano_ref]"
+#   WEIGHTS_PRESIGNED_URL   a GET URL for a plain (not gzipped) .tar of the nvidia/Cosmos3-Nano checkout
+set -euo pipefail
+cd "$(dirname "$0")"
+EXAMPLE_DIR="$(pwd)"
+
+VENV_PYTHON="${VENV_PYTHON:-/opt/aws_neuronx_venv_pytorch_inference_vllm_0_32_0_1_4_0/bin/python3}"
+MERLIN_REPO="${MERLIN_REPO:-$HOME/awsome-aws-neuron-merlin-checkout}"
+MERLIN_COMMIT="${MERLIN_COMMIT:-305ac2a5529eae006a82f22d624bbcb1d8c5d7f21668a2aeff9a18eb0427648c}"
+MODEL_PATH="${MODEL_PATH:-$HOME/cosmos3-nano-weights}"
+MODEL_REVISION="${MODEL_REVISION:-2cb71cf6eccc2a8146b1fe1de958835cdb6266d1}"
+RESULT_DIR="${RESULT_DIR:-$HOME/awsome-aws-neuron-results}"
+# Resolve these against the original working directory: the script cds twice below, and a relative RESULT_DIR
+# (or MERLIN_REPO / MODEL_PATH) must not come to mean something else partway through.
+[ "${RESULT_DIR:0:1}" = "/" ] || RESULT_DIR="$EXAMPLE_DIR/$RESULT_DIR"
+[ "${MERLIN_REPO:0:1}" = "/" ] || MERLIN_REPO="$EXAMPLE_DIR/$MERLIN_REPO"
+[ "${MODEL_PATH:0:1}" = "/" ] || MODEL_PATH="$EXAMPLE_DIR/$MODEL_PATH"
+mkdir -p "$RESULT_DIR"
+RESULT_FILE="$RESULT_DIR/cosmos3-nano-result.json"
+OUT_IMAGE="$RESULT_DIR/cosmos3-nano-out.png"
+GENERATE_LOG="$RESULT_DIR/cosmos3-nano-generate.log"
+rm -f "$RESULT_FILE" "$OUT_IMAGE" "$GENERATE_LOG"  # a crash below must not leave a stale "passed" result in place
+# neuronx-cc is spawned by name (posix_spawn), not by path, so the venv's bin/ must be on PATH for every step below.
+VENV_BIN="$(dirname "$VENV_PYTHON")"
+export PATH="$VENV_BIN:$PATH"
+
+echo "[RUN] checking this example's own checkout for uncommitted changes (the result records what ran)"
+EXAMPLE_REL="$(git -C "$EXAMPLE_DIR" rev-parse --show-prefix)"
+EXAMPLE_STATUS="$(git -C "$EXAMPLE_DIR" status --porcelain -- "${EXAMPLE_REL:-.}")"
+if [ -n "$EXAMPLE_STATUS" ] && [ "${ALLOW_DIRTY:-}" != "1" ]; then
+  echo "[ERROR] $EXAMPLE_DIR has uncommitted changes; commit them, or set ALLOW_DIRTY=1 for a run whose result" \
+       "records tree_clean: false" >&2
+  exit 1
+fi
+
+echo "[RUN] checking the Neuron SDK already on the instance (this example does not install it)"
+test -x "$VENV_PYTHON" || { echo "[ERROR] $VENV_PYTHON not found -- pass VENV_PYTHON=<path to a Neuron venv's python3>" >&2; exit 1; }
+"$VENV_PYTHON" -c "import torch, torch_neuronx, nki" || {
+  echo "[ERROR] $VENV_PYTHON cannot import torch / torch_neuronx / nki -- this is not a Neuron venv" >&2; exit 1; }
+"$VENV_PYTHON" -c "import libtorch_neuronx_lite" || {
+  echo "[ERROR] $VENV_PYTHON cannot import libtorch_neuronx_lite, which merlin's neuron/launch.py needs" \
+       "unconditionally -- on this AMI that package is only in the vLLM inference venv" \
+       "(aws_neuronx_venv_pytorch_inference_vllm_*), not the torch_neuronx training venv; pass VENV_PYTHON=" \
+       "pointing at that one" >&2
+  exit 1
+}
+NEURONX_CC="$VENV_BIN/neuronx-cc"
+test -x "$NEURONX_CC" || { echo "[ERROR] no neuronx-cc next to $VENV_PYTHON (checked $NEURONX_CC) -- this example compiles device graphs and cannot run without it" >&2; exit 1; }
+NEURONX_CC_VERSION="$("$NEURONX_CC" --version 2>&1)"
+echo "[RUN] neuronx-cc version: $NEURONX_CC_VERSION (merlin's cosmos3_nano docs were brought up against 2.28.x; later SDKs are expected to work too)"
+
+echo "[RUN] snapshotting the venv's own Neuron/torch/numpy versions, to confirm the install below does not change them"
+STACK_BEFORE="$("$VENV_PYTHON" -c "
+from importlib import metadata
+for n in ('torch', 'torch-neuronx', 'libtorch-neuronx-lite', 'numpy'):
+    try: print(n, metadata.version(n))
+    except metadata.PackageNotFoundError: print(n, 'MISSING')
+")"
+CONSTRAINTS_FILE="$(mktemp)"
+printf '%s\n' "$STACK_BEFORE" | awk '{print $1"=="$2}' > "$CONSTRAINTS_FILE"
+
+echo "[RUN] checking out merlin $MERLIN_COMMIT at $MERLIN_REPO"
+if [ -d "$MERLIN_REPO/.git" ]; then
+  MERLIN_STATUS="$(git -C "$MERLIN_REPO" status --porcelain)"
+  [ -z "$MERLIN_STATUS" ] || { echo "[ERROR] $MERLIN_REPO has uncommitted changes; this example does not touch an existing merlin checkout with local work -- point MERLIN_REPO elsewhere" >&2; exit 1; }
+else
+  git clone --quiet https://github.com/uw-syfi/merlin.git "$MERLIN_REPO"
+fi
+git -C "$MERLIN_REPO" cat-file -e "$MERLIN_COMMIT^{commit}" 2>/dev/null || git -C "$MERLIN_REPO" fetch --quiet origin "$MERLIN_COMMIT"
+git -C "$MERLIN_REPO" checkout --quiet --detach "$MERLIN_COMMIT"
+
+echo "[RUN] installing merlin's cosmos3_nano extras into $VENV_PYTHON, pinned so torch/numpy/libtorch_neuronx_lite do not move"
+if [ -n "${WHEELS_PRESIGNED_URL:-}" ]; then
+  rm -rf /tmp/cosmos3_wheels /tmp/cosmos3_wheels.tar.gz
+  curl -fsSL -o /tmp/cosmos3_wheels.tar.gz "$WHEELS_PRESIGNED_URL"
+  mkdir -p /tmp/cosmos3_wheels
+  tar -xzf /tmp/cosmos3_wheels.tar.gz -C /tmp/cosmos3_wheels
+  ( cd "$MERLIN_REPO" && "$VENV_PYTHON" -m pip install --no-build-isolation --no-index --find-links=/tmp/cosmos3_wheels \
+      -c "$CONSTRAINTS_FILE" -e ".[cosmos3_nano,cosmos3_nano_ref]" )
+  rm -rf /tmp/cosmos3_wheels /tmp/cosmos3_wheels.tar.gz
+else
+  ( cd "$MERLIN_REPO" && "$VENV_PYTHON" -m pip install -c "$CONSTRAINTS_FILE" -e ".[cosmos3_nano,cosmos3_nano_ref]" )
+fi
+rm -f "$CONSTRAINTS_FILE"
+"$VENV_PYTHON" -c "import torch, torch_neuronx, libtorch_neuronx_lite" || {
+  echo "[ERROR] torch / torch_neuronx / libtorch_neuronx_lite no longer import after installing merlin's extras" >&2; exit 1; }
+
+echo "[RUN] placing the nvidia/Cosmos3-Nano checkpoint (OpenMDW 1.1, no token needed) at $MODEL_PATH, revision $MODEL_REVISION"
+if [ -n "${WEIGHTS_PRESIGNED_URL:-}" ]; then
+  if [ -f "$MODEL_PATH/model_index.json" ]; then
+    echo "[RUN] already present (model_index.json found), skipping -- the sanity check below still verifies it"
+  else
+    mkdir -p "$MODEL_PATH"
+    rm -f /tmp/cosmos3_weights.tar
+    curl -fsSL -o /tmp/cosmos3_weights.tar "$WEIGHTS_PRESIGNED_URL"
+    tar -xf /tmp/cosmos3_weights.tar -C "$MODEL_PATH"
+    rm -f /tmp/cosmos3_weights.tar
+  fi
+else
+  # snapshot_download resumes a partial download and is a no-op when every file of this revision is already
+  # present, so this is safe to call on every run rather than guessing completeness from one file's existence.
+  "$VENV_PYTHON" -m pip install -q "huggingface_hub>=0.25"
+  "$VENV_PYTHON" - "$MODEL_PATH" "$MODEL_REVISION" <<'PY'
+import sys
+from huggingface_hub import snapshot_download
+path, revision = sys.argv[1], sys.argv[2]
+print(snapshot_download("nvidia/Cosmos3-Nano", revision=revision, local_dir=path))
+PY
+fi
+
+echo "[RUN] sanity-checking the checkpoint against model/config.py + model/weights.py (CPU, no Neuron needed)"
+( cd "$MERLIN_REPO" && "$VENV_PYTHON" - "$MODEL_PATH" <<'PY'
+import sys
+from merlin.serving.cosmos3_nano.model.config import Cosmos3Config
+from merlin.serving.cosmos3_nano.model.weights import Source
+model_path = sys.argv[1]
+cfg = Cosmos3Config.from_json(model_path)
+print("config OK:", cfg.hidden_size, cfg.num_hidden_layers, "layers, vocab", cfg.vocab_size)
+print(len(list(Source(model_path).keys())), "tensors found in checkpoint")
+PY
+)
+
+STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+echo "[RUN] running the Generator (T2I 480x832, TP=4 over the chip's 4 logical cores) -- this compiles graphs on first use"
+echo "[RUN] NEURON_RT_ROOT_COMM_ID is the gloo rendezvous address neuron/launch.py's SPMD launcher binds to; TP=4 is fixed by the chip (one rank per logical NeuronCore), not a flag"
+set +e
+( cd "$MERLIN_REPO" && NEURON_RT_ROOT_COMM_ID=127.0.0.1:62182 "$VENV_PYTHON" -m merlin.serving.cosmos3_nano.neuron.generate \
+    --model "$MODEL_PATH" --height 480 --width 832 --frames 1 --out "$OUT_IMAGE" ) 2>&1 | tee "$GENERATE_LOG"
+GENERATE_EXIT=${PIPESTATUS[0]}
+set -e
+FINISHED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+RESULT_ARGS=(--out "$RESULT_FILE" --started "$STARTED" --finished "$FINISHED" \
+  --merlin-repo "$MERLIN_REPO" --merlin-commit-pin "$MERLIN_COMMIT" \
+  --generate-exit-code "$GENERATE_EXIT" --generate-log "$GENERATE_LOG" --out-image "$OUT_IMAGE")
+[ "${ALLOW_DIRTY:-}" = "1" ] && RESULT_ARGS+=(--allow-dirty)
+"$VENV_PYTHON" write_result.py "${RESULT_ARGS[@]}"
