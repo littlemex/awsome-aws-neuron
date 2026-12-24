@@ -228,4 +228,4 @@ kubectl delete configmap nixl-weight-transfer-scripts
 
 | Date | Neuron SDK | Instance | Orchestrator | Containers | Result | Verified in |
 |---|---|---|---|---|---|---|
-| 2026-12-23 | 2.34.0 | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3edaef4001a3c682e7d3544aa3c533dd9ed60a9ccd35d51c0f8170`) | Both workloads passed through the real Job pipeline; fanout's 16-device/4096 MiB aggregate was 384.9 GB/s (see "Task 1: Result" for the full table) | |
+| 2026-12-23 | 2.34.0 | trn2.48xlarge, 2 nodes, Capacity Block | Amazon EKS 1.36 | `pytorch-inference-vllm-neuronx:0.32.0.1.3.0-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:5e6ce20def3edaef4001a3c682e7d3544aa3c533dd9ed60a9ccd35d51c0f8170`) | Both workloads passed through the real Job pipeline; fanout's 16-device/4096 MiB aggregate was 384.9 GB/s (see "Task 1: Result" for the full table) | this PR |
