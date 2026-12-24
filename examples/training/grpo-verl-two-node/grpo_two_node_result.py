@@ -39,11 +39,15 @@ NUMBER = r"([-+]?(?:[0-9.]+(?:[eE][-+]?[0-9]+)?|nan|inf))"
 
 
 def parse_counters(text: str) -> dict:
+    # hw_counters.sh prints one EFA interface's "<name> <value>" lines after another for every
+    # ibdev it was given; summing repeated names (not overwriting with the last one) reports a
+    # pod's byte count across all of its EFA interfaces at TP>=4, where there is more than one,
+    # while still being exactly the single value a TP<=2 pod with one EFA always reported.
     counters = {}
     for line in text.splitlines():
         parts = line.split()
         if len(parts) == 2 and parts[1].lstrip("-").isdigit():
-            counters[parts[0]] = int(parts[1])
+            counters[parts[0]] = counters.get(parts[0], 0) + int(parts[1])
     return counters
 
 

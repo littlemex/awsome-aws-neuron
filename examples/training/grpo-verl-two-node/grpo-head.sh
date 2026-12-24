@@ -26,17 +26,27 @@ export VERL_PLATFORM=aws TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS=""
 export VERL_NEURON_PROCESS_ROLE=controller
 export VERL_LOGGING_LEVEL=INFO
 
-# Name this pod's own EFA interface from its uverbs device, as grpo.sh of the single-node example does.
+# Name this pod's own EFA interface(s) from its uverbs devices, as grpo.sh of the single-node
+# example does. See grpo-worker.sh's matching comment: only a TP<=2 pod (exactly one EFA) sets one
+# global FI_EFA_IFACE; a TP>=4 pod leaves it unset so each core's own NixlEndpoint construction
+# picks its own nearest EFA (nixl_transport.py's efa_interface()).
 ifaces=()
 for dev in /dev/infiniband/uverbs*; do
   [ -e "$dev" ] && ifaces+=("$(cat "/sys/class/infiniband_verbs/$(basename "$dev")/ibdev")")
 done
-[ "${#ifaces[@]}" -eq 1 ] && [ -n "${ifaces[0]}" ] || { echo "[ERROR] expected one EFA interface, found: ${ifaces[*]:-none}"; exit 1; }
-HEAD_IBDEV=${ifaces[0]}
-export FI_EFA_IFACE=$HEAD_IBDEV
+[ "${#ifaces[@]}" -ge 1 ] || { echo "[ERROR] expected at least one EFA interface, found none"; exit 1; }
+HEAD_IBDEVS=("${ifaces[@]}")
+if [ "${#ifaces[@]}" -eq 1 ]; then
+  export FI_EFA_IFACE=${ifaces[0]}
+  echo "[HEAD] EFA interface $FI_EFA_IFACE on ${NODE_NAME:-unknown}"
+else
+  echo "[HEAD] ${#ifaces[@]} EFA interfaces on ${NODE_NAME:-unknown}: ${ifaces[*]} (FI_EFA_IFACE left unset; each core picks its own)"
+fi
 export NEURON_SKIP_EFA_AFFINITY=1
-echo "[HEAD] EFA interface $FI_EFA_IFACE on ${NODE_NAME:-unknown}"
 export DATA_DIR=/work/data MODEL_DIR=/work/model CONFIG_PATH=/opt/grpo CONFIG_NAME=neuron_gsm8k RUN_DIR=/work/run
+# Two logical NeuronCores per requested Neuron device; see grpo-worker.sh's matching comment.
+neuron_devices=$(compgen -G "/dev/neuron[0-9]*" | wc -l)
+neuron_cores=$((neuron_devices * 2))
 
 mkdir -p ~/.ssh
 install -m 600 /etc/grpo-two-node-ssh/id_ed25519 ~/.ssh/id_ed25519
@@ -44,8 +54,8 @@ SSH=(ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=no -o Us
 WORKER_HOST=${GRPO_WORKER_HOST:?set GRPO_WORKER_HOST to the worker Service name}
 
 export RAY_USAGE_STATS_ENABLED=0
-echo "[HEAD] starting the Ray head with 2 neuron_cores (the trainer's tensor_model_parallel_size)"
-ray start --head --port=6379 --dashboard-host=0.0.0.0 --num-cpus=16 --resources='{"neuron_cores": 2}' --disable-usage-stats \
+echo "[HEAD] starting the Ray head with $neuron_cores neuron_cores ($neuron_devices Neuron device(s), the trainer's tensor_model_parallel_size)"
+ray start --head --port=6379 --dashboard-host=0.0.0.0 --num-cpus=16 --resources="{\"neuron_cores\": $neuron_cores}" --disable-usage-stats \
   || { echo "[ERROR] ray start --head failed"; exit 1; }
 
 echo "[HEAD] waiting for $WORKER_HOST to accept SSH"
@@ -58,8 +68,8 @@ until "${SSH[@]}" "$WORKER_HOST" true 2>/dev/null; do
   sleep 5
 done
 WORKER_NODE=$("${SSH[@]}" "$WORKER_HOST" 'cat /tmp/node-name' 2>/dev/null || true)
-WORKER_IBDEV=$("${SSH[@]}" "$WORKER_HOST" "bash /opt/grpo/efa_iface.sh" 2>/dev/null | head -1 || true)
-echo "[HEAD] head EFA $HEAD_IBDEV on ${NODE_NAME:-unknown}, worker EFA $WORKER_IBDEV on $WORKER_NODE"
+mapfile -t WORKER_IBDEVS < <("${SSH[@]}" "$WORKER_HOST" "bash /opt/grpo/efa_iface.sh" 2>/dev/null || true)
+echo "[HEAD] head EFA(s) ${HEAD_IBDEVS[*]} on ${NODE_NAME:-unknown}, worker EFA(s) ${WORKER_IBDEVS[*]:-none} on $WORKER_NODE"
 
 echo "[HEAD] waiting for the worker to join the Ray cluster"
 deadline=$((SECONDS + 300))
@@ -82,8 +92,8 @@ ray.shutdown()
 done
 echo "[HEAD] the Ray cluster has at least 2 live nodes"
 
-HEAD_BEFORE=$(bash /opt/grpo/hw_counters.sh "$HEAD_IBDEV")
-WORKER_BEFORE=$([ -n "$WORKER_IBDEV" ] && "${SSH[@]}" "$WORKER_HOST" "bash /opt/grpo/hw_counters.sh $WORKER_IBDEV" 2>/dev/null || true)
+HEAD_BEFORE=$(bash /opt/grpo/hw_counters.sh "${HEAD_IBDEVS[@]}")
+WORKER_BEFORE=$([ "${#WORKER_IBDEVS[@]}" -ge 1 ] && "${SSH[@]}" "$WORKER_HOST" "bash /opt/grpo/hw_counters.sh ${WORKER_IBDEVS[*]}" 2>/dev/null || true)
 
 # From here down this is run_neuron.sh's own body (see the header comment above).
 export NEURON_RT_MAP_HBM=1 NEURON_RT_ENABLE_P2P=0 FI_EFA_ENABLE_SHM_TRANSFER=0
@@ -115,10 +125,14 @@ GRPO_STEPS=2
 # a bucket-size sensitivity run, instead of neuron_gsm8k.yaml's own 64.
 bucket_override=()
 [ -n "${GRPO_BUCKET_MB:-}" ] && bucket_override=("actor_rollout_ref.rollout.checkpoint_engine.update_weights_bucket_megabytes=${GRPO_BUCKET_MB}")
-# GRPO_ROLLOUT_OVERRIDES (optional, set by run.sh): extra space-separated Hydra overrides, for a
-# one-setting-at-a-time rollout/vLLM config sweep (actor_rollout_ref.rollout.*, e.g.
-# tensor_model_parallel_size, enable_sleep_mode, free_cache_engine, max_num_seqs, max_model_len)
-# without adding one dedicated env var per setting.
+# GRPO_ROLLOUT_OVERRIDES (optional, set by run.sh): extra space-separated Hydra overrides. Despite
+# the name this is any Hydra override, not only actor_rollout_ref.rollout.*: the original use was a
+# one-setting-at-a-time rollout/vLLM config sweep (tensor_model_parallel_size, enable_sleep_mode,
+# free_cache_engine, max_num_seqs, max_model_len), and it is reused for a GRPO_NEURON_DEVICES>1 run
+# to raise every TP-sized setting neuron_gsm8k.yaml hardcodes at 2 together (rollout's own
+# tensor_model_parallel_size and n_gpus_per_node, the trainer's torchtitan tensor_parallel_size on
+# both actor and ref, and top-level trainer.n_gpus_per_node) -- all without a dedicated env var per
+# setting.
 read -r -a rollout_overrides <<< "${GRPO_ROLLOUT_OVERRIDES:-}"
 "$VERL_NEURON_PYTHON" -m verl.trainer.main_ppo \
     --config-path "$CONFIG_PATH" --config-name "$CONFIG_NAME" \
@@ -127,8 +141,8 @@ read -r -a rollout_overrides <<< "${GRPO_ROLLOUT_OVERRIDES:-}"
     "++ray_kwargs.ray_init.address=auto" 2>&1 | tee "$RUN_DIR/train.log"
 status=${PIPESTATUS[0]}
 
-HEAD_AFTER=$(bash /opt/grpo/hw_counters.sh "$HEAD_IBDEV")
-WORKER_AFTER=$([ -n "$WORKER_IBDEV" ] && "${SSH[@]}" "$WORKER_HOST" "bash /opt/grpo/hw_counters.sh $WORKER_IBDEV" 2>/dev/null || true)
+HEAD_AFTER=$(bash /opt/grpo/hw_counters.sh "${HEAD_IBDEVS[@]}")
+WORKER_AFTER=$([ "${#WORKER_IBDEVS[@]}" -ge 1 ] && "${SSH[@]}" "$WORKER_HOST" "bash /opt/grpo/hw_counters.sh ${WORKER_IBDEVS[*]}" 2>/dev/null || true)
 "${SSH[@]}" "$WORKER_HOST" 'touch /tmp/grpo-two-node-done' 2>/dev/null \
   || echo "[HEAD] could not signal the worker over SSH; it will time out on its own"
 
