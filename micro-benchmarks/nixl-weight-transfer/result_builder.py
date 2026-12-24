@@ -10,7 +10,7 @@ example's raw JSON and checks are its own), and checks:
   - efa_bytes_moved: a byte counter of the initiator's EFA interface(s) increased from before to
     after. The target side's own counters are not used for this: a nixl READ is driven by the
     initiator, and the earlier real-hardware matrix this example's README.md builds on
-    (nixl-matrix/NIXL-MATRIX.md section 3.4) found the target's rdma_read/rdma_write counters stay
+    (an earlier single-device, single-tensor check) found the target's rdma_read/rdma_write counters stay
     at 0 throughout, by design, not as a sign the transfer missed EFA.
   - fanout workload only: aggregate_bandwidth_positive (every concurrency level's and every
     size's measured aggregate GB/s is greater than 0) and data_verified (the one device per phase

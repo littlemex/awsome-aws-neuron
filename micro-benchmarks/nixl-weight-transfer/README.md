@@ -1,6 +1,6 @@
 # NIXL weight-sync transfer on two Trainium 2 nodes
 
-A prior measurement (`nixl-matrix/NIXL-MATRIX.md` in this repository's weight-sync work) found that
+An earlier single-device, single-tensor check found that
 registering Neuron HBM directly with nixl's LIBFABRIC backend (the raw virtual address nixl needs,
 not nixl's own CPU-tensor registration path) moves one tensor over one EFA interface between two
 trn2.48xlarge nodes at 24.06 GB/s, against 1.19 GB/s for host DRAM over nixl's UCX/TCP backend.
@@ -72,7 +72,7 @@ accounting of every phase's `concurrency x (reps + 1) x size_per_device` (the `+
 priming transfer per device per phase; see "Known limits") summed across all ten phases. The
 target pod's own `rdma_read_bytes` stays flat throughout -- expected, not a sign the transfer
 missed EFA: a nixl RDMA READ is driven entirely by the initiator, and the target side of an RDMA
-READ does not touch this counter (confirmed in the earlier NIXL-MATRIX.md work and reconfirmed
+READ does not touch this counter (confirmed in that earlier single-device check and reconfirmed
 here).
 
 ## Task 2: many small tensors, batched vs. one at a time
@@ -107,7 +107,7 @@ first tensor's contents, read back after the transfer, match the pattern the tar
 ## Optional UCX/TCP path
 
 `NIXL_WT_MEM=cpu NIXL_WT_BACKEND=UCX ./run.sh` runs either workload over host DRAM and nixl's UCX
-backend instead of Neuron HBM and LIBFABRIC -- the same two axes the original NIXL-MATRIX.md
+backend instead of Neuron HBM and LIBFABRIC -- the same two axes that earlier single-device
 measurement varied (device-pinned HBM over EFA vs. host DRAM over TCP). That earlier measurement
 found 1.19 GB/s for one transfer over this path, a two-order-of-magnitude difference from the
 HBM/EFA numbers above; this example's own scripts have not re-measured it (the real work this
@@ -221,7 +221,7 @@ kubectl delete configmap nixl-weight-transfer-scripts
   `examples/common/run_example.py` as part of this example, since the override mechanism this
   README documents above is otherwise unusable.
 - The optional UCX/TCP path (above) is wired through the same scripts and manifest but has not
-  been re-measured on this cluster; treat its numbers as the earlier NIXL-MATRIX.md measurement's,
+  been re-measured on this cluster; treat its numbers as that earlier single-device measurement's,
   not this example's own.
 
 ## Verified environment

@@ -12,8 +12,8 @@ k * size / max(per-device elapsed time in that round) -- the slowest device in t
 sum of each device's solo bandwidth, which is what would be reported if they were timed one at a
 time instead of together.
 
---backend LIBFABRIC (default) is the HBM-to-EFA path nixl-matrix/NIXL-MATRIX.md section 3.4
-already proved on a single device pair; this generalizes it to many. --backend UCX is the
+--backend LIBFABRIC (default) is the HBM-to-EFA path an earlier single-device-pair check
+already proved; this generalizes it to many. --backend UCX is the
 fallback this repository's README.md, "Known limits" section explains: ordinary host DRAM over
 whatever network the pod has (no EFA, no Neuron HBM registration), for a cluster or CI runner
 without EFA interfaces. UCX devices do not each get their own NIC the way LIBFABRIC devices do, so
@@ -35,9 +35,9 @@ import time
 from nixl_common import CORES_PER_DEVICE, efa_interface, slot_address
 
 VERIFY_PATTERN = 0xA5  # non-zero fill the target side writes, so the initiator's read-back check
-                        # (closes NIXL-MATRIX.md section 4 item 3: "Neuron HBM 版にはまだ検証
-                        # コードが無い") can tell a real transfer happened from an all-zero buffer
-                        # nixl never actually moved.
+                        # (closing the gap an earlier single-device check left open: it never
+                        # verified Neuron HBM's contents after the transfer) can tell a real
+                        # transfer happened from an all-zero buffer nixl never actually moved.
 VERIFY_BYTES = 1024
 
 
@@ -239,7 +239,7 @@ def initiator_worker(device, target_host, port, size_bytes, reps, mem, backend, 
                     raise TimeoutError("priming transfer did not complete within 10s")
             agent.release_xfer_handle(handle)
 
-        # This single-device NIXL_ERR_NOT_FOUND was NIXL-MATRIX.md/README.md's biggest open
+        # This single-device NIXL_ERR_NOT_FOUND was this example's biggest open
         # question, and had several different causes found by reading which side's log showed it
         # and what it said: (1) at k=2 and above, every target-side worker used to register its
         # nixl agent under the literal name "target" and every initiator-side worker under
