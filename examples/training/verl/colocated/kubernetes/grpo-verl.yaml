@@ -1,4 +1,4 @@
-# GRPO smoke run of examples/training/grpo-verl on one Trainium device: a rollout pod (vLLM Neuron
+# GRPO smoke run of examples/training/verl/colocated on one Trainium device: a rollout pod (vLLM Neuron
 # image, Ray head) and a trainer pod (Neuron PyTorch image, Ray worker), one NeuronCore each.
 # run.sh creates the ConfigMap grpo-verl-scripts with the scripts and applies this file.
 apiVersion: v1

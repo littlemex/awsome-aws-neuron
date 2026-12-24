@@ -8,7 +8,7 @@ The Prometheus and Grafana install is not copied here. It is used as published u
 |---|---|
 | `observer-values.yaml` | Helm values that enable the Observer and turn off its PodMonitor and dashboard ConfigMaps, which need the Prometheus Operator CRDs and a Grafana sidecar that the in-cluster install does not have |
 | `observer-service.yaml` | A headless Service in front of the Observer pods, labelled so that the in-cluster Prometheus discovers it |
-| `dashboards/rl-grpo.json` | The "RL (GRPO) on Trainium" dashboard: the `rl_*` step metrics that [`grpo-pytorch`](../../examples/training/grpo-pytorch/) and [`grpo-trl`](../../examples/training/grpo-trl/) push to the Pushgateway, above NeuronCore utilization and device memory. `grpo-trl` pushes no generation time, training time or throughput, so those three panels stay empty for it (#27); `grpo-miles` pushes nothing |
+| `dashboards/rl-grpo.json` | The "RL (GRPO) on Trainium" dashboard: the `rl_*` step metrics that [`grpo-pytorch`](../../examples/training/pytorch/) and [`grpo-trl`](../../examples/training/trl/) push to the Pushgateway, above NeuronCore utilization and device memory. `grpo-trl` pushes no generation time, training time or throughput, so those three panels stay empty for it (#27); `grpo-miles` pushes nothing |
 | `dashboards/gen_rl_dashboard.py` | Writes `dashboards/rl-grpo.json`; edit this and run it instead of editing the JSON |
 
 ## Prerequisites

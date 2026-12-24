@@ -54,7 +54,7 @@ export AWS_REGION=$(aws configure get region)
 export MILES_COMMIT=daa739af0fe31a6f28aa5c503161f274d36e7d85
 export MILES_NEURON_IMAGE=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com/miles-neuron:${MILES_COMMIT:0:8}
 git clone https://github.com/littlemex/awsome-aws-neuron.git
-cd awsome-aws-neuron/examples/training/grpo-miles
+cd awsome-aws-neuron/examples/training/miles
 ./run.sh
 ```
 
