@@ -544,7 +544,8 @@ def main():
         json.dump(result, f, indent=2)
 
     any_device_ok = any(v.get("device_ok") for v in result["seq_len_results"].values())
-    print(f"[RESULT] any_device_ok={any_device_ok} kernels={a.kernels} seq_lens={a.seq_lens} "
+    # "[GDN-DONE]", not "[RESULT]": see the matching comment in mamba2_ssd_bwd.py.
+    print(f"[GDN-DONE] any_device_ok={any_device_ok} kernels={a.kernels} seq_lens={a.seq_lens} "
           f"ut_solve_mode={ut_solve_mode} result_file={a.result_file}")
     print("[DONE] gdn_bwd finished")
 

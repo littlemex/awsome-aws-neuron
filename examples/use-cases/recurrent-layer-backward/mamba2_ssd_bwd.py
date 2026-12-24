@@ -286,7 +286,10 @@ def main():
         json.dump(result, f, indent=2)
 
     any_device_ok = any(v.get("device_ok") for v in result["seq_len_results"].values())
-    print(f"[RESULT] any_device_ok={any_device_ok} seq_lens={a.seq_lens} result_file={a.result_file}")
+    # "[MAMBA2-DONE]", not "[RESULT]": the Job's merge_results.py/result_line.py step prints the
+    # one "[RESULT] <json>" line examples/common/run_example.py collects; this script's own line
+    # must not collide with that tag.
+    print(f"[MAMBA2-DONE] any_device_ok={any_device_ok} seq_lens={a.seq_lens} result_file={a.result_file}")
     print("[DONE] mamba2_ssd_bwd finished")
 
 
