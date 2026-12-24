@@ -38,6 +38,7 @@ what actually exists today — not what is planned.
 | [`examples/training/`](./examples/training) — GRPO examples for plain PyTorch, TRL, miles, AReaL, SkyRL and verl on one trn2.3xlarge | In progress |
 | `examples/inference/` | Planned |
 | [`examples/use-cases/fp8-training-precision`](./examples/use-cases/fp8-training-precision) — FSDP2 training precision (BF16, FP32-master, torchao `Float8Linear`/`MXFP8Linear`) on one trn2.48xlarge chip | In progress |
+| [`examples/use-cases/rl-weight-sync-on-trainium`](./examples/use-cases/rl-weight-sync-on-trainium) — real-hardware check of miles' own NIXL weight-sync transport (LIBFABRIC / UCX TCP / UCX SRD) on two trn2.48xlarge over EFA | In progress |
 | [`micro-benchmarks/nki-roofline`](./micro-benchmarks/nki-roofline) — device time of DMA, matmul, activation, element-wise and MoE expert NKI kernels on one NeuronCore of a trn2.48xlarge | In progress |
 | [`micro-benchmarks/nccom-tests`](./micro-benchmarks/nccom-tests) — two-node EFA collective test (`nccom-test`) on two `trn2.48xlarge` | In progress |
 | [`micro-benchmarks/nixl-weight-transfer`](./micro-benchmarks/nixl-weight-transfer) — nixl RDMA weight-sync transfer over EFA on two trn2.48xlarge nodes: all 16 devices in parallel, and batched vs. per-tensor transfer of a ~400-tensor set | In progress |
