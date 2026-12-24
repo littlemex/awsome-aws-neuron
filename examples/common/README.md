@@ -5,7 +5,7 @@ Every example's `run.sh` calls [`run_example.py`](./run_example.py), so every ru
 | File | Runs on | Purpose |
 |---|---|---|
 | `run_example.py` | the machine with `kubectl` | Creates the example's ConfigMap, applies its manifest, waits for the Job that carries the evidence, and writes `<job>-result.json` and the logs of every pod |
-| `result_line.py` | inside the example's pod | Adds the SHA-256 of the scripts the pod was given and the versions of the key packages to the example's own result, and prints it as one `[RESULT]` line. If the result has a top-level `detail` key, it is printed separately as one `[DETAIL]` line instead of being part of `[RESULT]` |
+| `result_line.py` | inside the example's pod | Adds the SHA-256 of the scripts the pod was given and the versions of the key packages to the example's own result, and prints it as one `[RESULT]` line |
 
 ## Use
 
@@ -31,9 +31,9 @@ examples/training/grpo-pytorch/run.sh
 | `checks` | The example's own checks (at least one), plus `scripts_match_checkout`: the SHA-256 that the pod computed for every script it was given equals the SHA-256 of that file in the checkout, which is listed in `scripts_sha256` |
 | `passed` | `job_succeeded`, no Job of the manifest `Failed`, exactly one `[RESULT]` line was found, and every check is the JSON value `true`. The pod's fields add to the result and cannot replace the ones measured on the host |
 
-The result file holds no node name, IP address or account ID. The full log, with every container of every pod of the manifest, is written beside it as `<job>-<UTC time>.log`, named in `log_file`, and is not meant to be pasted. If the example ships a `[DETAIL]` line, its JSON is written beside the log too, as `<job>-<UTC time>-detail.json`, named in `detail_file`; this is also not meant to be pasted -- it is where step-by-step or dispatch-level records that would make the result itself too large to paste belong (see `result_line.py` above).
+The result file holds no node name, IP address or account ID. The full log, with every container of every pod of the manifest, is written beside it as `<job>-<UTC time>.log`, named in `log_file`, and is not meant to be pasted.
 
 ## Add an example
 
-1. Make the Job write its result as JSON with a `checks` object of booleans, then run `python3 /opt/<dir>/result_line.py <result file> /opt/<dir>` as its last step. Keep the result itself a few dozen lines (AGENTS.md's "Accountability"); if an example naturally produces step-by-step or dispatch-level records, nest them under a top-level `detail` key instead of a top-level field -- `result_line.py` moves `detail` to its own `[DETAIL]` line automatically.
+1. Make the Job write its result as JSON with a `checks` object of booleans, then run `python3 /opt/<dir>/result_line.py <result file> /opt/<dir>` as its last step.
 2. Add a `run.sh` that calls `run_example.py` with the manifest, the ConfigMap name and every file the pods mount. When the manifest has more than one Job, name the one whose pod prints the `[RESULT]` line with `--job`.
