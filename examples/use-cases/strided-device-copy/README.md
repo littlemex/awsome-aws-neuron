@@ -18,11 +18,9 @@ an inference engine's weight-loading path, which is outside this repository and 
    this example; this example only establishes the normal-SDK-runtime side on real hardware, not a
    side-by-side comparison against `libtorch_neuronx_lite`'s own numbers.
 3. No implicit CPU fallback happened in any mode: `torch_neuronx.get_fallback_ops()` returned an
-   empty list after every one of the 340 trials, and a full re-run with
-   `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` set (which restricts the framework's own
-   automatic CPU fallback to only ops that have no Neuron implementation at all -- narrower than
-   whatever fallback policy applies when the variable is unset, not a hard error on every fallback)
-   completed with the same result.
+   empty list after every one of the 340 trials. Whether `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1`
+   changes anything is not established yet: on the last run the variable read `1` after
+   `import torch_neuronx` in every mode, including the modes started without it (see "Verified environment").
 
 ## What this checks
 
@@ -115,6 +113,9 @@ on every mode).
 
 ## Verified environment
 
+The current version records the variable before `torch_neuronx` is imported and has not yet been run on hardware.
+
 | Date | Neuron SDK | Instance | LNC | Orchestrator | Container image digest | Result | Verified in |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | 2.34.0 | `trn2.48xlarge` node, 1 `aws.amazon.com/neuron` device requested (one chip) | LNC2 | Amazon EKS 1.36 | `public.ecr.aws/neuron/torch-neuronx@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8` | 340/340 trials matched CPU exactly, 0 CPU-fallback ops in any mode, `passed: true` | commit `2be1221` (`tree_clean: true`) |
+| 2026-12-24 | 2.34.0 | `trn2.48xlarge` node, 1 `aws.amazon.com/neuron` device requested (one chip) | LNC2 | Amazon EKS 1.36 | `public.ecr.aws/neuron/torch-neuronx@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8` | 340/340 trials matched CPU exactly, 0 CPU-fallback ops in any mode, `passed: true`; in this version the `fallback_only` mode did not set `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS`, so it repeated the `normal` mode | commit `2be1221` (`tree_clean: true`) |
+| 2026-12-24 | 2.34.0 | same | LNC2 | Amazon EKS 1.36 | same | 340/340 trials matched CPU exactly, 0 CPU-fallback ops in any mode, but `passed: false`: `fallback_only_env_recorded_correctly` read the variable after `import torch_neuronx`, where it was `1` in every mode, including the modes started without it | commit `bc0dba4` (`tree_clean: true`) |

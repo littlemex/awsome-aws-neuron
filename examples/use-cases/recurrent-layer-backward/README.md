@@ -10,56 +10,10 @@
 2. `torch.linalg.solve_triangular` (the batched triangular solve Gated DeltaNet's chunk kernel uses)
    compiled and ran without any workaround on this chip; the source's own alternative branch
    (forward substitution) was never needed on the real run recorded below.
-3. No implicit CPU fallback happened in any configuration:
-   `TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1` (which restricts the framework's own
-   automatic CPU fallback to only ops that have no Neuron implementation at all, narrower than
-   whatever fallback policy applies when the variable is unset) was set for the whole Job, and
-   `torch_neuronx.get_fallback_ops()` reported zero CPU-fallback ops after every device run of every
-   configuration -- a tensor's `.device.type` staying `neuron` is not checked as proof of this,
-   since a CPU-fallback op can copy its result back onto a device tensor without ever moving the
-   parameter tensor itself.
-
-## What this checks
-
-Both scripts follow the same pattern: wrap a verbatim-copied scan function in a minimal 2-layer
-language model, train it on a fixed synthetic periodic-token sequence (so there is a learnable
-target without needing a dataset), once on device `neuron` and once on `cpu` from the identical
-initial weights, and compare the two loss trajectories step by step.
-
-| Script | Scan under test | Source | Sequence lengths | Steps |
-| --- | --- | --- | --- | --- |
-| `mamba2_ssd_bwd.py` | Mamba2 SSD chunked scan (`chunked_ssd_scan`) | [`littlemex/vllm-neuron`](https://github.com/littlemex/vllm-neuron) `@b794a079`, `vllm_neuron/model/nemotron_h/ssd.py` (Apache-2.0) | 512, 1024 | 60 |
-| `gdn_bwd.py` (`chunk` kernel) | Gated DeltaNet chunked scan (`torch_chunk_gated_delta_rule`), used for training/prefill | [`huggingface/transformers`](https://github.com/huggingface/transformers) `@6368664`, `src/transformers/models/qwen3_next/modeling_qwen3_next.py` (Apache-2.0) | 512, 1024 | 60 |
-| `gdn_bwd.py` (`recurrent` kernel) | Gated DeltaNet recurrent scan (`torch_recurrent_gated_delta_rule`), intended for single-token decode but driven over the full sequence here to check that its backward also compiles | same source | 512, 1024 | 10 |
-
-`mamba2_ssd_bwd.py`'s two copied functions (`segmented_causal_conv1d`, `chunked_ssd_scan`) are an
-unmodified, byte-for-byte copy of the source, including both functions' own docstrings and inline
-comments; only the source file's other, unrelated functions and the class they are methods of are
-left out, since this example only needs these two standalone functions.
-
-Both scan functions are the "`fla` (flash-linear-attention) not installed" pure-PyTorch fallback
-path their source decorates with `@use_kernel_func_from_hub_with_fallback(..., "fla")` --
-einsum/matmul/cumsum/exp/masked_fill/a batched triangular solve, no NKI, no Triton. `gdn_bwd.py`
-makes four deliberate changes versus the source, plus two small additions that go with the first
-(an `ut_solve_mode` entry in the docstring and an `else: raise ValueError`); every other line is
-unchanged -- see `gdn_bwd.py`'s own module docstring for the
-full, itemized list): the source's
-`if not is_torchdynamo_exporting(): solve_triangular else: <forward substitution>` branch is
-replaced by an explicit `ut_solve_mode` argument (both branches are still verbatim from the source)
-so the script can probe, once per run, which branch actually compiles on the target backend and use
-the same one for both the device and the CPU run; the source's `ACT2FN` activation registry import
-is replaced by a 1-entry local dict (`{"silu": F.silu}`, the only activation this script ever looks
-up); the two scan functions' `@use_kernel_func_from_hub_with_fallback(...)` decorators are dropped
-(their job -- dispatching to the optional `fla` package's fused kernel when installed -- is not
-wanted here); and PEP 604 union-type hints are dropped from their signatures (no behavior change).
-
-| File | Purpose |
-| --- | --- |
-| `mamba2_ssd_bwd.py` | Mamba2 SSD training/convergence check, device vs. CPU |
-| `gdn_bwd.py` | Gated DeltaNet training/convergence check (chunk and recurrent kernels), device vs. CPU |
-| `merge_results.py` | Combines the two scripts' result files into the one `result_line.py` reads, and computes the checks below |
-| `run.sh` | Runs the Job on the current `kubectl` context and writes the result file |
-| `kubernetes/recurrent-layer-backward-job.yaml` | A Job that runs both scripts, in sequence, on one Trainium chip |
+3. Not yet established on hardware: that no op fell back to CPU, and that the solve's value and
+   gradients match CPU. The current version checks both (`*_no_cpu_fallback_ops`,
+   `gdn_solve_triangular_verified_on_neuron`), but the run recorded below used an earlier version
+   that did not (see "Verified environment").
 
 ## Results
 
@@ -192,6 +146,8 @@ memory-snapshot best-effort fields below).
 
 ## Verified environment
 
+The current version, which adds the CPU-fallback count, the solve probe's value and gradient comparison and the per-step loss bound, has not yet been run on hardware.
+
 | Date | Neuron SDK | Instance | LNC | Orchestrator | Container image digest | Result | Verified in |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | 2.34.0 | `trn2.48xlarge` node, 1 `aws.amazon.com/neuron` device requested (one chip) | LNC2 | Amazon EKS 1.36 | `public.ecr.aws/neuron/torch-neuronx@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8` | Mamba2 SSD and both GDN kernels ran and converged at both sequence lengths, `ut_solve_mode=triangular_solve` (no fallback to forward substitution needed), 0 CPU fallback ops, `passed: true` | commit `adf402e` (`tree_clean: true`) |
+| 2026-12-24 | 2.34.0 | `trn2.48xlarge` node, 1 `aws.amazon.com/neuron` device requested (one chip) | LNC2 | Amazon EKS 1.36 | `public.ecr.aws/neuron/torch-neuronx@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8` | Mamba2 SSD and both GDN kernels ran and converged at both sequence lengths, `ut_solve_mode=triangular_solve` (no fallback to forward substitution needed), `passed: true`; this version did not yet count CPU-fallback ops or compare the solve probe's values with CPU | commit `adf402e` (`tree_clean: true`) |

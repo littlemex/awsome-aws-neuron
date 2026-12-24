@@ -36,6 +36,11 @@ import sys
 import tempfile
 import time
 
+# The value this process was started with, read before torch_neuronx is imported: the 2026-12-24
+# run showed the variable as "1" after the import in every mode, including the ones started without
+# it, so the value after the import says nothing about what the parent passed.
+ENV_AT_START = None
+
 # ---------------------------------------------------------------------------
 # Test shapes: (rows, total_cols, col_start, col_width, src_offset_rows, seed_start), run at 5 seeds
 # each. Chosen to cover small/large row counts, column offsets at 0 / middle / end, and the
@@ -109,7 +114,8 @@ def device_sanity_check(device, tn):
         device_str=str(device), device_count=tn.device_count(), current_device=tn.current_device(),
         probe_device_after_to=str(probe_dev.device), probe_device_type_asserted=True,
         probe_roundtrip_matches=bool(torch.equal(probe, probe_dev.cpu())),
-        fallback_only_for_unimplemented_env=os.environ.get(FALLBACK_ENV),
+        fallback_only_for_unimplemented_env=ENV_AT_START,
+        fallback_only_for_unimplemented_env_after_import=os.environ.get(FALLBACK_ENV),
     )
 
 
@@ -237,6 +243,8 @@ def run_single_mode_subprocess(mode: str) -> dict:
 
 
 def main():
+    global ENV_AT_START
+    ENV_AT_START = os.environ.get(FALLBACK_ENV)
     ap = argparse.ArgumentParser()
     ap.add_argument("--modes", default=",".join(ALL_MODES))
     ap.add_argument("--result-file", default=os.environ.get("RL_RESULT_FILE", "/work/result.json"))
