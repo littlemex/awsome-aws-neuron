@@ -37,7 +37,7 @@ The patch is a modification of verl and stays under verl's Apache-2.0 license. I
 
 ## Prerequisites
 
-- An Amazon EKS cluster with a Trainium node group, for example from [`architectures/amazon-eks`](../../../architectures/amazon-eks/), and `kubectl` pointing at it.
+- An Amazon EKS cluster with a Trainium node group, for example from [`architectures/amazon-eks`](../../../../architectures/amazon-eks/), and `kubectl` pointing at it.
 - The node group advertises the `aws.amazon.com/neuroncore` resource (Neuron device plugin); each pod requests one NeuronCore and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint. One trn2.3xlarge has four (logical NeuronCores, at the default of two physical cores each).
 - The node's NeuronCore 0 is not used by another workload. In the vLLM Neuron image of this example, the server ran on the first NeuronCore of the device whatever `NEURON_RT_VISIBLE_CORES` said (see Known limits).
 - Outbound internet access from the nodes, to clone verl, install packages from PyPI and download [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) (Apache-2.0) and [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) from Hugging Face, both at pinned revisions.
@@ -45,7 +45,7 @@ The patch is a modification of verl and stays under verl's Apache-2.0 license. I
 
 ## Run on Amazon EKS
 
-`run.sh` creates the ConfigMap with the scripts, applies the manifest on the current `kubectl` context, waits for the trainer Job, and writes `grpo-verl-trainer-result.json` and the logs of every container to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../common/) for every field). `RESULT_DIR` defaults to `~/awsome-aws-neuron-results`; keep it outside the checkout, because `run.sh` refuses to run on uncommitted changes.
+`run.sh` creates the ConfigMap with the scripts, applies the manifest on the current `kubectl` context, waits for the trainer Job, and writes `grpo-verl-trainer-result.json` and the logs of every container to `$RESULT_DIR`. It exits 0 only when the run passed (see [`examples/common`](../../../common/) for every field). `RESULT_DIR` defaults to `~/awsome-aws-neuron-results`; keep it outside the checkout, because `run.sh` refuses to run on uncommitted changes.
 
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
