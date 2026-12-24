@@ -47,10 +47,26 @@ The result file ends with the example's checks, `device_is_neuron`, `all_steps_r
 | `--steps` | 1 | Trainer steps (`max_steps`) |
 | `--group` | 2 | Completions per prompt (`num_generations`), also the per-device batch size; the Job uses 4 |
 | `--reward` | `gsm8k` | `gsm8k` (boxed answer equals the label) or `digits` (share of digit characters, a smoke-test reward that gives a non-zero advantage) |
+| `--lr` | `1e-6` | Learning rate |
+| `--max-completion-len` | 32 | Training completion length (`max_completion_length`) |
+| `--eval-data` | (none) | Parquet of `{messages, label}` rows for a greedy before/after GSM8K accuracy check, rendered with `apply_chat_template(..., tokenize=False, add_generation_prompt=True, enable_thinking=False)`, the same call that pre-renders `--data`'s training prompts (so GRPOTrainer sees an already-formatted string, not a message list to template itself); `enable_thinking=False` inserts an already-closed `<think></think>`, since a thinking response often runs out of `--max-completion-len` before an answer, giving zero reward |
+| `--eval-n` | 100 | Rows of `--eval-data` to use, from the start |
+| `--eval-max-new` | 256 | Generation length for the evaluation |
+| `--eval-max-prompt-len` | 256 | Padded prompt length for the evaluation; every row pads (left) to this length and generates exactly `--eval-max-new` tokens, so Neuron compiles the generation graph once instead of once per distinct prompt length |
+| `--train-rows` | 8 | Rows of `--data` to train on, from the start. The smoke test's default of 8 keeps a single run under a minute, but with `--group` 4 that is only 2 distinct questions repeated every step - a learning run needs many more rows, or every group sees the same few questions over and over and the reward has no variance to learn from |
 | `--push-url` | `$RL_PUSHGATEWAY_URL` | Pushgateway base URL; when set, every logged step is pushed as `rl_*` gauges |
 | `--run` | `$RL_RUN` or `grpo-trl` | Value of the `run` label of the pushed metrics |
 | `--out` | `/tmp/trl-out` | Trainer output directory |
-| `--result-file` | `$RL_RESULT_FILE` | When set, the device, the per-step metrics and the checks are written there as JSON; the Job sets it |
+| `--result-file` | `$RL_RESULT_FILE` | When set, the device, the per-step metrics, the evaluation (when `--eval-data` is set) and the checks are written there as JSON; the Job sets it |
+
+The Job wraps the smoke-test settings in `TRAIN_STEPS`, `LEARNING_RATE`, `MAX_COMPLETION_LEN`, `REWARD`, `EVAL_N`,
+`EVAL_MAX_NEW` and `TRAIN_ROWS` environment variables (Issue #37), which `run.sh` passes through when set, so the
+same Job runs a learning run instead - `TRAIN_ROWS` has to be raised too, or every step trains on the same `--group`
+rows the smoke test uses:
+
+```bash
+TRAIN_STEPS=200 LEARNING_RATE=3e-6 REWARD=gsm8k EVAL_N=100 TRAIN_ROWS=7473 ./run.sh
+```
 
 To watch the run on the "RL (GRPO) on Trainium" dashboard of [`observability/neuron-observer`](../../../observability/neuron-observer/), start the Job with the Pushgateway's address:
 
@@ -72,6 +88,7 @@ kubectl delete configmap grpo-trl-scripts
 - TRL 1.20.0 loads a model given by path with `device_map="auto"` on any device other than the CPU or MPS ([`create_model_from_path`](https://github.com/huggingface/trl/blob/v1.20.0/trl/trainer/utils.py#L1445-L1446)). On a trn2.3xlarge that spreads the model over all four logical NeuronCores, and gradient clipping across them fails with `NRT Execution error occurred on Neuron for operation=aten::_foreach_mul_.Tensor` (with `foreach=False`, the same error names `aten::mul_.Tensor`). The script sets `device_map=None`, which keeps the model on one NeuronCore.
 - vLLM generation (`use_vllm=True`) was not tried in this example.
 - The first step compiles every graph and dominates a short run.
+- `gradient_nonzero` can fail on a real learning run without anything being wrong, for the same reason as in `miles`: GRPO's advantage is the reward normalized within its own group of completions, so a step whose group all got the same reward has zero advantage and an exactly-zero gradient by construction. The `LEARNING_RATE=3e-6` run above had this on 96 of its 200 steps; `passed` stays strict about it rather than special-casing it, so a result with only this check false is a normal GRPO run, not a broken one.
 
 ## Verified environment
 
@@ -79,3 +96,6 @@ kubectl delete configmap grpo-trl-scripts
 |---|---|---|---|---|---|---|
 | 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps with transformers' default optimizer (`adamw_torch_fused`), grad norm 22.50 and 22.87, weights updated, 5 minutes | #3 |
 | 2026-12-14 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | 2 steps with transformers' default optimizer (`adamw_torch_fused`), grad norm 22.50 and 22.87, weights updated, 5 minutes, pinned inputs | #17 |
+| 2026-12-23 | 2.34.0 | trn2.3xlarge, 1 node, Capacity Block | Amazon EKS 1.36 | `torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04` (`sha256:b348b5ff5df6…`) | `TRAIN_STEPS=200 LEARNING_RATE=3e-6 EVAL_N=100 TRAIN_ROWS=7473`: GSM8K accuracy 51/100 before training to 49/100 after (greedy), weights_moved true, 5h28m | #26, #37 |
+
+Unlike `miles` (3e-6 destabilizes a 150+ rollout run there, see that example's README), this one 3e-6 run did not collapse - it stayed flat instead. A lower-learning-rate replicate is needed before concluding whether TRL's useful learning rate range differs from miles'.

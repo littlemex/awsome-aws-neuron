@@ -8,7 +8,7 @@ metadata:
   name: grpo-miles
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 5400
+  activeDeadlineSeconds: 10800
   template:
     metadata:
       labels:
@@ -36,6 +36,17 @@ spec:
               value: "2"
             - name: NUM_ROLLOUT
               value: "2"
+            # RECIPE, LR, EVAL_N and EVAL_MAX_NEW default to this smoke test's own settings; exporting them
+            # before run.sh turns the same Job into a learning run (Issue #37), for example
+            # RECIPE=full NUM_ROLLOUT=20 LR=3e-6 EVAL_N=100 ./run.sh
+            - name: RECIPE
+              value: "smoke"
+            - name: LR
+              value: "1e-6"
+            - name: EVAL_N
+              value: "0"
+            - name: EVAL_MAX_NEW
+              value: "256"
           command: ["bash", "-c"]
           args:
             - |
@@ -43,6 +54,10 @@ spec:
               # The Neuron runtime pins host memory; the container runtime must give an unlimited memlock limit.
               [ "$(ulimit -l)" = unlimited ] || { echo "[ERROR] memlock limit is $(ulimit -l), not unlimited"; exit 1; }
               L=/work/logs; mkdir -p $L
+              # The image's /opt/sglang-miles (the trainer's own sglang checkout, PYTHONPATH-only, never pip
+              # installed) imports meteorjson at argument-parsing time; the Dockerfile pip-installs miles' own
+              # requirements but not sglang-miles', which is why `docker build`'s image fails here (#28).
+              pip install --quiet meteorjson
               COMMON="--model-dir /work/models --data-dir /work/datasets --weight-sync-dir /work/weight_sync \
                 --engine-compile-cache-dir /work/cache/sglang-neuron --engine-first-core $ENGINE_FIRST_CORE --run-id $RUN_ID"
               python3 /opt/launch/run_qwen3_0p6b_trn2.py prepare --model-dir /work/models --data-dir /work/datasets
@@ -53,9 +68,21 @@ spec:
                 sleep 20
               done
               echo "[OK] engine healthy at $(date -Is)"
+              EVAL_BEFORE=""
+              EVAL_AFTER=""
+              if [ "$EVAL_N" != "0" ]; then
+                EVAL_BEFORE=$L/eval_before.json
+                python3 /opt/launch/gsm8k_eval.py --model-dir /work/models/Qwen3-0.6B --test /work/datasets/gsm8k/test.parquet \
+                  --n "$EVAL_N" --max-new "$EVAL_MAX_NEW" --port 30000 --out "$EVAL_BEFORE"
+              fi
               TORCH_NEURONX_NEFF_CACHE_DIR=/work/cache/trainer/neff \
-                python3 /opt/launch/run_qwen3_0p6b_trn2.py train $COMMON --recipe smoke 2>&1 | tee $L/train.log
-              python3 /opt/launch/miles_result.py $L/train.log $NUM_ROLLOUT /work/result.json
+                python3 /opt/launch/run_qwen3_0p6b_trn2.py train $COMMON --recipe "$RECIPE" 2>&1 | tee $L/train.log
+              if [ "$EVAL_N" != "0" ]; then
+                EVAL_AFTER=$L/eval_after.json
+                python3 /opt/launch/gsm8k_eval.py --model-dir /work/models/Qwen3-0.6B --test /work/datasets/gsm8k/test.parquet \
+                  --n "$EVAL_N" --max-new "$EVAL_MAX_NEW" --port 30000 --out "$EVAL_AFTER"
+              fi
+              python3 /opt/launch/miles_result.py $L/train.log $NUM_ROLLOUT /work/result.json "$EVAL_BEFORE" "$EVAL_AFTER"
               python3 /opt/launch/result_line.py /work/result.json /opt/launch
               echo "[DONE] miles GRPO finished $NUM_ROLLOUT rollouts"
           resources:

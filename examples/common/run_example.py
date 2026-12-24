@@ -90,6 +90,11 @@ def set_env(manifest: str, name: str, value: str) -> str:
         return manifest
     patched = kubectl("set", "env", "--local", "-f", "-", f"{name}={value}", "-o", "yaml",
                        input_text="\n---\n".join(docs[i] for i in targets))
+    # "kubectl set env --local" prints nothing, with exit 0, when the value given is already every target
+    # document's own value for that variable (nothing changed) - not just when nothing matches. re.split on an
+    # empty string gives [""], which the strip() filter above drops to [], so patched_docs is then empty too and
+    # zip(targets, patched_docs) iterates zero times below: that no-op leaves every doc in docs untouched, rather
+    # than being read as "every target document was removed".
     patched_docs = [d for d in re.split(r"(?m)^---\s*$", patched) if d.strip()]
     for i, d in zip(targets, patched_docs):
         docs[i] = d

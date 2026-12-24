@@ -6,7 +6,7 @@ metadata:
   name: grpo-trl
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 3600
+  activeDeadlineSeconds: 21600
   template:
     metadata:
       labels:
@@ -33,6 +33,23 @@ spec:
               value: ""
             - name: RL_RESULT_FILE
               value: /work/result.json
+            # TRAIN_STEPS, LEARNING_RATE, MAX_COMPLETION_LEN, REWARD, EVAL_N and EVAL_MAX_NEW default to this
+            # smoke test's own settings; exporting any of them before run.sh turns the same Job into a learning
+            # run (Issue #37), for example TRAIN_STEPS=200 LEARNING_RATE=3e-6 REWARD=gsm8k EVAL_N=100 ./run.sh
+            - name: TRAIN_STEPS
+              value: "2"
+            - name: LEARNING_RATE
+              value: "1e-6"
+            - name: MAX_COMPLETION_LEN
+              value: "32"
+            - name: REWARD
+              value: "digits"
+            - name: EVAL_N
+              value: "0"
+            - name: EVAL_MAX_NEW
+              value: "256"
+            - name: TRAIN_ROWS
+              value: "8"
           command: ["bash", "-c"]
           args:
             - |
@@ -42,7 +59,13 @@ spec:
               pip list 2>/dev/null | grep -iE '^(torch|torch-neuronx|transformers|trl|accelerate|datasets) '
               python3 /opt/grpo/prepare_gsm8k.py --out-dir /work/gsm8k
               python3 -c 'from huggingface_hub import snapshot_download; snapshot_download("Qwen/Qwen3-0.6B", revision="$(MODEL_REVISION)", local_dir="/work/model")'
-              python3 /opt/grpo/grpo_trl.py --model /work/model --data /work/gsm8k/train.parquet --steps 2 --group 4 --reward digits
+              EVAL_ARGS=()
+              if [ "$EVAL_N" != "0" ]; then
+                EVAL_ARGS=(--eval-data /work/gsm8k/test.parquet --eval-n "$EVAL_N" --eval-max-new "$EVAL_MAX_NEW")
+              fi
+              python3 /opt/grpo/grpo_trl.py --model /work/model --data /work/gsm8k/train.parquet \
+                --steps "$TRAIN_STEPS" --group 4 --reward "$REWARD" --lr "$LEARNING_RATE" \
+                --max-completion-len "$MAX_COMPLETION_LEN" --train-rows "$TRAIN_ROWS" "${EVAL_ARGS[@]}"
               python3 /opt/grpo/result_line.py /work/result.json /opt/grpo
           resources:
             limits:
