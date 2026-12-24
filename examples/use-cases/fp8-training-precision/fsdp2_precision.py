@@ -417,7 +417,7 @@ def main() -> None:
             json.dump(out, f)
     dist.barrier()
     dist.destroy_process_group()
-    log(rank, "[DONE] fsdp2-precision finished all requested modes")
+    log(rank, "[DONE] fp8-training-precision finished all requested modes")
 
 
 if __name__ == "__main__":

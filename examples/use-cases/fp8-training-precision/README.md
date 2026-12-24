@@ -46,27 +46,27 @@ This is the lowest layer this example reaches, and it is the one check in this R
 | `scale_config_probe.py` | A standalone follow-up that tries the `float32` tensorwise/rowwise scale alternatives `fsdp2_precision.py`'s own rejection message names (not `float8_e8m0fnu` MXFP8 scales, which the message also names but which is a structurally separate module -- see the MXFP8 row), plus `float8_e5m2` (which the message does not name, but SDK 2.34.0's release notes and `probe_scaled_mm()` both show it passes the dtype gate), and the FSDP2-wrapped case side by side with the unwrapped case, each under a `TorchDispatchMode` and a direct per-op dtype check |
 | `merge_results.py` | Combines the scripts' result files into the one `result_line.py` reads |
 | `run.sh` | Runs the Job on the current `kubectl` context and writes the result file |
-| `kubernetes/fsdp2-precision-job.yaml` | A Job that runs both scripts on one Trainium chip |
+| `kubernetes/fp8-training-precision-job.yaml` | A Job that runs both scripts on one Trainium chip |
 
 ## Prerequisites
 
 - An Amazon EKS cluster with a Trainium node group, for example from [`architectures/amazon-eks`](../../../architectures/amazon-eks/), and `kubectl` pointing at it.
 - The node group advertises the `aws.amazon.com/neuron` resource (Neuron device plugin); the Job requests one device (the whole chip: 4 logical NeuronCores at the default LNC2, confirmed with `neuron-ls` -- each Trainium2 chip's 8 physical NeuronCores pair up into 4 under LNC2; LNC1 would give 8) and tolerates an `aws.amazon.com/neuron` `NoSchedule` taint.
 - The Job installs `transformers` (pinned, matching the sibling `grpo-*` examples) and `pandas`/`pyarrow` (to read `neuron-explorer`'s parquet output) at startup. It does **not** install `torchao`: the `torch-neuronx` DLC already ships the Neuron fork of it, which registers its `neuron::` ops only when `get_platform_target()` starts with `"trn3"`; installing public PyPI `torchao` instead would shadow that fork and change what this example measures.
-- With no Trainium node, the pod stays `Pending` and `run.sh` ends as not passed at its timeout; look at `kubectl describe pod -l job-name=fsdp2-precision`.
+- With no Trainium node, the pod stays `Pending` and `run.sh` ends as not passed at its timeout; look at `kubectl describe pod -l job-name=fp8-training-precision`.
 
 ## Reproduce
 
 ```bash
 export RESULT_DIR=$HOME/awsome-aws-neuron-results
 git clone https://github.com/littlemex/awsome-aws-neuron.git
-cd awsome-aws-neuron/examples/training/fsdp2-precision
+cd awsome-aws-neuron/examples/use-cases/fp8-training-precision
 ./run.sh
-kubectl delete job fsdp2-precision --ignore-not-found
-kubectl delete configmap fsdp2-precision-scripts --ignore-not-found
+kubectl delete job fp8-training-precision --ignore-not-found
+kubectl delete configmap fp8-training-precision-scripts --ignore-not-found
 ```
 
-`run.sh` already deletes the Job and ConfigMap itself when it ends; the two `kubectl delete` lines above are the same cleanup made explicit and idempotent, for the case where `KEEP=1 ./run.sh` was used to leave them for inspection instead. `run.sh` writes `fsdp2-precision-result.json` and the full pod log to `$RESULT_DIR`. The result's `modes` field holds, per precision mode, either the per-step loss/grad-norm/max-param-change (it ran) or `error_type`/`error_message`/`error_frame` (it raised, and where); `nki_fp8_matmul_check` holds the same shape per float8 dtype of the micro-check. The result's `checks` only assert that every mode was *attempted* and that the `bf16` baseline ran and moved its weights -- `float8`/`mxfp8` raising is the expected, recorded outcome on `trn2`, not a failed run.
+`run.sh` already deletes the Job and ConfigMap itself when it ends; the two `kubectl delete` lines above are the same cleanup made explicit and idempotent, for the case where `KEEP=1 ./run.sh` was used to leave them for inspection instead. `run.sh` writes `fp8-training-precision-result.json` and the full pod log to `$RESULT_DIR`. The result's `modes` field holds, per precision mode, either the per-step loss/grad-norm/max-param-change (it ran) or `error_type`/`error_message`/`error_frame` (it raised, and where); `nki_fp8_matmul_check` holds the same shape per float8 dtype of the micro-check. The result's `checks` only assert that every mode was *attempted* and that the `bf16` baseline ran and moved its weights -- `float8`/`mxfp8` raising is the expected, recorded outcome on `trn2`, not a failed run.
 
 ```json
   "modes": {
@@ -112,7 +112,7 @@ kubectl delete configmap fsdp2-precision-scripts --ignore-not-found
 
 ### Investigating a different scale configuration
 
-`scale_config_probe.py` is a follow-up investigation script that tests the `float32` tensorwise/rowwise scale alternatives `fsdp2_precision.py`'s own rejection message names, plus `float8_e5m2` (not named in the message, but shown elsewhere to pass the dtype gate -- see "Options" above); it does not test `float8_e8m0fnu` MXFP8 scales, which the message also names but which belongs to the structurally separate MXFP8 module (see the MXFP8 row of the matrix above). `run.sh`'s Job runs it automatically (same two-phase `--capture-plan`/`--capture-only` split as `nki_fp8_matmul_check.py`, for the same reason: the process that runs the matmul holds every NeuronCore until it exits), and `merge_results.py` folds its `checks` into the one result file under the `scaleprobe_` prefix. To run it by hand instead, open a shell in a container of the image digest listed under "Verified environment" (below), on a `trn2` node with one `aws.amazon.com/neuron` device requested, `cd` into this directory (`examples/training/fsdp2-precision`), then:
+`scale_config_probe.py` is a follow-up investigation script that tests the `float32` tensorwise/rowwise scale alternatives `fsdp2_precision.py`'s own rejection message names, plus `float8_e5m2` (not named in the message, but shown elsewhere to pass the dtype gate -- see "Options" above); it does not test `float8_e8m0fnu` MXFP8 scales, which the message also names but which belongs to the structurally separate MXFP8 module (see the MXFP8 row of the matrix above). `run.sh`'s Job runs it automatically (same two-phase `--capture-plan`/`--capture-only` split as `nki_fp8_matmul_check.py`, for the same reason: the process that runs the matmul holds every NeuronCore until it exits), and `merge_results.py` folds its `checks` into the one result file under the `scaleprobe_` prefix. To run it by hand instead, open a shell in a container of the image digest listed under "Verified environment" (below), on a `trn2` node with one `aws.amazon.com/neuron` device requested, `cd` into this directory (`examples/use-cases/fp8-training-precision`), then:
 
 ```bash
 export PROBE_DIR=$(mktemp -d)

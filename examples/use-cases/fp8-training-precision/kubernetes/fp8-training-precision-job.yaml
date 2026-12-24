@@ -1,33 +1,33 @@
-# FSDP2 precision smoke test of examples/training/fsdp2-precision on one Trainium2 chip: BF16,
+# FSDP2 precision smoke test of examples/use-cases/fp8-training-precision on one Trainium2 chip: BF16,
 # FP32-master+BF16, torchao Float8Linear and torchao MXFP8Linear, each either running or raising
 # with the exact error recorded; a forward-only NKI nc_matmul micro-check with float8 operands on
 # this pod's real NeuronDevice (independent of any training framework's own gating), re-run once
 # more under UNSAFE_FP8FNCAST=1; and a probe of torchao's own Float8Linear/_scaled_mm dtype/scale
 # configuration space (which granularities and dtypes actually dispatch to Neuron's `_scaled_mm`,
-# with and without FSDP2). The scripts come from the ConfigMap fsdp2-precision-scripts, which
+# with and without FSDP2). The scripts come from the ConfigMap fp8-training-precision-scripts, which
 # run.sh creates.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: fsdp2-precision
+  name: fp8-training-precision
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 3600
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: fsdp2-precision
+        app.kubernetes.io/name: fp8-training-precision
     spec:
       restartPolicy: Never
       tolerations:
         - key: aws.amazon.com/neuron
           operator: Exists
           effect: NoSchedule
-        - key: fsdp2-precision
+        - key: fp8-training-precision
           operator: Exists
           effect: NoSchedule
       containers:
-        - name: fsdp2-precision
+        - name: fp8-training-precision
           image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8
           env:
             - name: RL_RESULT_FILE
@@ -83,7 +83,7 @@ spec:
       volumes:
         - name: scripts
           configMap:
-            name: fsdp2-precision-scripts
+            name: fp8-training-precision-scripts
         - name: work
           emptyDir:
             sizeLimit: 20Gi
