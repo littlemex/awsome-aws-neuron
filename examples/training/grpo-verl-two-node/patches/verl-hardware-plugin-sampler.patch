@@ -1,0 +1,35 @@
+diff --git a/verl_hardware_plugin/accelerators/neuron/rollout/vllm_neuron.py b/verl_hardware_plugin/accelerators/neuron/rollout/vllm_neuron.py
+index a200f2d..d7d2218 100644
+--- a/verl_hardware_plugin/accelerators/neuron/rollout/vllm_neuron.py
++++ b/verl_hardware_plugin/accelerators/neuron/rollout/vllm_neuron.py
+@@ -52,6 +52,22 @@ def serving_environment():
+     return environment
+ 
+ 
++def allow_plugin_cpu_sampling():
++    """Let sampled requests reach the plugin's V1 CPU sampler.
++
++    vllm-neuron rejects non-greedy requests when the V1 runner uses its CPU sampler
++    (``on_device_sampling_config=None``), because vLLM's own CPU sampler cannot read the
++    runner's sampling tensors. This server replaces that sampler on every worker
++    (``NeuronWorkerExtension.monkey_patch_model``) and rejects the options it does not
++    implement in ``_preprocess_sampling_params``, so that guard does not apply here.
++    """
++    from vllm.platforms import current_platform
++
++    platform = type(current_platform)
++    if getattr(platform, "_reject_v1_cpu_sampled", False):
++        platform._reject_v1_cpu_sampled = False
++
++
+ class NeuronVLLMHttpServer(vLLMHttpServer):
+     async def collective_rpc(self, method, timeout=None, args=(), kwargs=None):
+         # verl 0.9.1 awaits this RPC but drops the TP workers' acknowledgements.
+@@ -77,6 +93,7 @@ class NeuronVLLMHttpServer(vLLMHttpServer):
+         if self.config.full_determinism:
+             params.setdefault("seed", self.replica_rank + self.config.seed)
+         self._preprocess_sampling_params(params)
++        allow_plugin_cpu_sampling()
+         wants_logprobs = bool(params.get("logprobs", False))
+         if not params.get("stop"):
+             params.setdefault("detokenize", False)
