@@ -60,7 +60,7 @@ so a config that "ran" is confirmed to have actually computed in float8 on this 
 Engine, not silently upcast. Only the first config that ran is profiled (one instruction-level
 check is enough to answer "does this actually reach the Tensor Engine in float8").
 
-  python3 scale_config_probe.py --result-file /work/scale-probe.json --profile \\
+  python3 scale_config_probe.py --result-file /work/scale-probe.json \\
       --profile-root /work/scale-probe-profile --capture-plan /work/scale-probe-profile/plan.json
   python3 scale_config_probe.py --result-file /work/scale-probe.json --capture-only \\
       --capture-plan /work/scale-probe-profile/plan.json
@@ -89,6 +89,43 @@ _FP8_OP_HINTS = ("scaled_mm", "_scaled_grouped_mm", "fp8", "mx_fp8", "mxfp8",
 
 def log(msg: str) -> None:
     print(f"[{MODE_TAG}] {msg}", flush=True)
+
+
+def describe_float8_tensor(t) -> dict:
+    """The outer tensor's own `type()`/`.dtype`, plus -- if `t` is a torchao tensor subclass that
+    wraps a lower-precision tensor (`Float8Tensor`-family classes typically hold the real cast
+    data under `_data` and the scale under `_scale`) -- the *inner* wrapped tensor's dtype too.
+    A tensor subclass's outer `.dtype` reports the subclass's logical (often high-precision)
+    dtype by design; checking only the outer `.dtype` of a call's arguments, as a `TorchDispatchMode`
+    capture does, cannot by itself tell whether the data underneath is really float8. This
+    answers the review question of whether an observed `torch.bfloat16` on `aten.mm`/`addmm`
+    was the outer dtype of a wrapped float8 tensor (not float8 at all, then) or a genuinely
+    unwrapped bf16 tensor -- by unwrapping `t` directly with `getattr`, not just reading dispatch
+    args."""
+    info = {"outer_type": type(t).__name__, "outer_dtype": str(getattr(t, "dtype", None))}
+    for attr in ("_data", "_tensor", "_elem", "_local_tensor"):
+        inner = getattr(t, attr, None)
+        if inner is not None and hasattr(inner, "dtype") and inner is not t:
+            info[f"{attr}_type"] = type(inner).__name__
+            info[f"{attr}_dtype"] = str(inner.dtype)
+            grandchild = getattr(inner, "_data", None)
+            if grandchild is not None and hasattr(grandchild, "dtype") and grandchild is not inner:
+                info[f"{attr}__data_type"] = type(grandchild).__name__
+                info[f"{attr}__data_dtype"] = str(grandchild.dtype)
+    scale = getattr(t, "_scale", None)
+    if scale is not None and hasattr(scale, "dtype"):
+        info["_scale_dtype"] = str(scale.dtype)
+        info["_scale_shape"] = list(scale.shape)
+    return info
+
+
+def scaled_mm_calls_in(cap) -> list:
+    """The subset of `_Fp8OpCaptureDetailed.calls` whose op name contains `scaled_mm` --
+    answers "did `aten._scaled_mm` (or `_scaled_mm_v2`) actually get dispatched for this step",
+    directly, instead of inferring it from what `aten.mm`/`addmm`/`linear` received. `calls` is
+    already filtered by `_FP8_OP_HINTS`, which includes `"scaled_mm"`, so this does not need a
+    second capture pass."""
+    return [c for c in cap.calls if "scaled_mm" in c["op"].lower()]
 
 
 class _Fp8OpCaptureDetailed:
@@ -126,8 +163,19 @@ class _Fp8OpCaptureDetailed:
                     flat = []
                     for x in args:
                         if isinstance(x, torch.Tensor):
-                            flat.append({"dtype": str(x.dtype), "shape": list(x.shape), "device": str(x.device),
-                                         "type": type(x).__name__})
+                            entry = {"dtype": str(x.dtype), "shape": list(x.shape), "device": str(x.device),
+                                      "type": type(x).__name__}
+                            # The outer `.dtype` above is exactly what a tensor subclass can
+                            # misreport (R1's "Check the real argument dtype" point): a
+                            # `Float8TrainingTensor`-typed arg can still say `torch.bfloat16`
+                            # here while the data it wraps is a different precision. Any arg
+                            # whose `type()` is not plain `Tensor`/`Parameter` is unwrapped with
+                            # the same `describe_float8_tensor()` used on the weight, so this
+                            # capture answers the inner-dtype question for the exact tensor that
+                            # was actually dispatched to the op, not just the module's weight.
+                            if type(x).__name__ not in ("Tensor", "Parameter"):
+                                entry["inner"] = describe_float8_tensor(x)
+                            flat.append(entry)
                     outer.calls.append({"op": name, "args": flat})
                 return func(*args, **kwargs)
 
@@ -189,6 +237,10 @@ def probe_float8_linear_op_level_evidence() -> dict:
         convert_to_float8_training(model, config=Float8LinearConfig())  # the "tensorwise" default
         entry["param_devices"] = [str(p.device) for p in model.parameters()]
         entry["param_types"] = [type(p).__name__ for p in model.parameters()]
+        # Outer type()/.dtype and, if the weight is a torchao tensor subclass wrapping a
+        # lower-precision tensor, the inner wrapped tensor's own dtype too (not just the outer
+        # one a dispatch capture would see) -- see describe_float8_tensor's docstring.
+        entry["weight_descriptor"] = describe_float8_tensor(next(model.parameters()))
         opt = torch.optim.AdamW(model.parameters(), lr=1e-5)
         x = torch.randn(8, 32, device=dev, dtype=torch.bfloat16)
         entry["input_device"] = str(x.device)
@@ -201,15 +253,22 @@ def probe_float8_linear_op_level_evidence() -> dict:
         opt.step()
         entry["ran"] = True
         entry["fp8_op_calls"] = cap.calls
+        entry["scaled_mm_calls"] = scaled_mm_calls_in(cap)
+        entry["scaled_mm_dispatched"] = len(entry["scaled_mm_calls"]) > 0
         entry["all_ops"] = _summarize_ops(cap.all_ops)
+        # Re-check the weight descriptor after the step too: `convert_to_float8_training` may
+        # only replace the weight with a float8 tensor subclass lazily, at the first forward.
+        entry["weight_descriptor_after_step"] = describe_float8_tensor(next(model.parameters()))
     except Exception as e:  # noqa: BLE001
         entry["error_type"] = type(e).__name__
         entry["error_message"] = str(e)[:2000]
         entry["fp8_op_calls"] = cap.calls if "cap" in dir() else []
+        entry["scaled_mm_calls"] = scaled_mm_calls_in(cap) if "cap" in dir() else []
+        entry["scaled_mm_dispatched"] = len(entry["scaled_mm_calls"]) > 0
         entry["all_ops"] = _summarize_ops(cap.all_ops) if "cap" in dir() else {}
     log(f"float8_linear op-level evidence: ran={entry['ran']} "
-        f"param_devices={entry.get('param_devices')} fp8_op_calls={entry.get('fp8_op_calls')} "
-        f"all_ops={entry.get('all_ops')}")
+        f"param_devices={entry.get('param_devices')} weight_descriptor={entry.get('weight_descriptor')} "
+        f"scaled_mm_dispatched={entry.get('scaled_mm_dispatched')} all_ops={entry.get('all_ops')}")
     return entry
 
 
@@ -385,6 +444,13 @@ def probe_fsdp2_vs_no_fsdp2(neff_dir: str = None) -> dict:
             p0 = next(model.parameters())
             entry["param_device"] = str(p0.device)
             entry["param_type"] = type(p0).__name__  # DTensor under FSDP2, plain Tensor otherwise
+            # The weight descriptor before any step: `convert_to_float8_training` may only
+            # actually produce a float8 tensor subclass lazily, at the first forward, so a local
+            # unwrap (`to_local()` under FSDP2) of the raw module weight here is expected to show
+            # the outer type unchanged from a plain Tensor/DTensor, not yet a Float8 subclass.
+            w0 = layers[0].weight
+            entry["weight_descriptor_before_step"] = describe_float8_tensor(
+                w0.to_local() if hasattr(w0, "to_local") else w0)
             opt = torch.optim.AdamW(model.parameters(), lr=1e-5)
             x = torch.randn(8, 64, device=dev, dtype=torch.bfloat16)
 
@@ -406,14 +472,19 @@ def probe_fsdp2_vs_no_fsdp2(neff_dir: str = None) -> dict:
                 entry["neff_path"] = max(new_neffs, key=os.path.getmtime) if new_neffs else None
             entry["ran"] = True
             entry["grad_norm"] = float(gn)
+            w1 = layers[0].weight
+            entry["weight_descriptor_after_step"] = describe_float8_tensor(
+                w1.to_local() if hasattr(w1, "to_local") else w1)
         except Exception as e:  # noqa: BLE001
             tb = traceback.format_exc()
-            neuron_frames = [l for l in tb.splitlines() if "site-packages" in l and
+            neuron_frames = [l for l in tb.splitlines() if l.strip().startswith("File \"") and
                               ("neuron" in l.lower() or "torchao" in l.lower() or "fsdp" in l.lower())]
             entry["error_type"] = type(e).__name__
             entry["error_message"] = str(e)[:2000]
             entry["error_frame"] = neuron_frames[-1].strip() if neuron_frames else ""
         entry["fp8_op_calls"] = cap.calls
+        entry["scaled_mm_calls"] = scaled_mm_calls_in(cap)
+        entry["scaled_mm_dispatched"] = len(entry["scaled_mm_calls"]) > 0
         entry["all_ops"] = _summarize_ops(cap.all_ops)
         if prior is None:
             os.environ.pop("TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS", None)
@@ -421,6 +492,8 @@ def probe_fsdp2_vs_no_fsdp2(neff_dir: str = None) -> dict:
             os.environ["TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS"] = prior
         log(f"fsdp2={use_fsdp2} block_fallback={block_fallback} config={config_builder.__name__}: "
             f"ran={entry['ran']} error={entry.get('error_type')} neff_path={entry['neff_path']} "
+            f"scaled_mm_dispatched={entry['scaled_mm_dispatched']} "
+            f"weight_after={entry.get('weight_descriptor_after_step')} "
             f"fp8_op_call_dtypes={[[a['dtype'] for a in c['args']] for c in cap.calls]}")
         return entry
 
@@ -590,7 +663,7 @@ def probe_float8_linear_training(neff_dir: str = None) -> list:
                 f"max_param_change={moved}, neff_path={entry['neff_path']}")
         except Exception as e:  # noqa: BLE001
             tb = traceback.format_exc()
-            neuron_frames = [l for l in tb.splitlines() if "site-packages" in l and
+            neuron_frames = [l for l in tb.splitlines() if l.strip().startswith("File \"") and
                               ("neuron" in l.lower() or "torchao" in l.lower())]
             entry["error_type"] = type(e).__name__
             entry["error_message"] = str(e)[:2000]
@@ -739,6 +812,15 @@ def run_probe_phase1(a) -> None:
         or any(v.get("ran") for v in fsdp2_vs_no_fsdp2.values()),
         "capture_config": capture_config,
         "instruction_level_evidence": None,  # phase 2 (--capture-only) fills this in if captured
+    }
+    # Only consistency/invariant assertions go in "checks" (result_line.py's "passed" requires
+    # every check to be true); a probe's own expected-negative findings (e.g. backward not
+    # implemented, e5m2's full config not dispatching) are real evidence, not a failed run, so
+    # they stay as plain data under the top-level keys above instead of gating "passed".
+    result["checks"] = {
+        "any_fp8_matmul_ran": result["any_fp8_matmul_ran"],
+        "no_fsdp2_and_with_fsdp2_same_outcome": fsdp2_vs_no_fsdp2.get("no_fsdp2", {}).get("ran")
+        == fsdp2_vs_no_fsdp2.get("with_fsdp2", {}).get("ran"),
     }
     with open(a.result_file, "w") as f:
         json.dump(result, f, indent=2)

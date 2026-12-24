@@ -1,8 +1,11 @@
 # FSDP2 precision smoke test of examples/training/fsdp2-precision on one Trainium2 chip: BF16,
 # FP32-master+BF16, torchao Float8Linear and torchao MXFP8Linear, each either running or raising
-# with the exact error recorded; then a forward-only NKI nc_matmul micro-check with float8
-# operands on this pod's real NeuronDevice, independent of any training framework's own gating.
-# The scripts come from the ConfigMap fsdp2-precision-scripts, which run.sh creates.
+# with the exact error recorded; a forward-only NKI nc_matmul micro-check with float8 operands on
+# this pod's real NeuronDevice (independent of any training framework's own gating), re-run once
+# more under UNSAFE_FP8FNCAST=1; and a probe of torchao's own Float8Linear/_scaled_mm dtype/scale
+# configuration space (which granularities and dtypes actually dispatch to Neuron's `_scaled_mm`,
+# with and without FSDP2). The scripts come from the ConfigMap fsdp2-precision-scripts, which
+# run.sh creates.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -56,7 +59,16 @@ spec:
               # nki_fp8_matmul_check.py's module docstring for the exact error.
               python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json --profile --profile-root /work/nki-profile --capture-plan /work/nki-profile/capture-plan.json
               python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-result.json --capture-only --capture-plan /work/nki-profile/capture-plan.json
-              python3 /opt/fsdp2/merge_results.py /work/fsdp2-result.json /work/matmul-result.json /work/result.json
+              # One-shot check (no new process/profiling complexity needed): does
+              # UNSAFE_FP8FNCAST=1 change the float8_e4m3fn outcome? torch_neuronx's own
+              # `is_float8_e4m3_supported()` docstring (utils.py) says NKI casts
+              # torch.float8_e4m3fn to nl.float8_e4m3 at the input boundary under this flag --
+              # this re-run is the one real-hardware data point that confirms or refutes it for
+              # this script's own nc_matmul call.
+              UNSAFE_FP8FNCAST=1 python3 /opt/fsdp2/nki_fp8_matmul_check.py --result-file /work/matmul-unsafe-fncast-result.json
+              python3 /opt/fsdp2/scale_config_probe.py --result-file /work/scale-probe-result.json --profile-root /work/scale-probe-profile --capture-plan /work/scale-probe-profile/capture-plan.json
+              python3 /opt/fsdp2/scale_config_probe.py --result-file /work/scale-probe-result.json --capture-only --capture-plan /work/scale-probe-profile/capture-plan.json
+              python3 /opt/fsdp2/merge_results.py /work/fsdp2-result.json /work/matmul-result.json /work/scale-probe-result.json /work/matmul-unsafe-fncast-result.json /work/result.json
               python3 /opt/fsdp2/result_line.py /work/result.json /opt/fsdp2
           resources:
             limits:

@@ -4,10 +4,16 @@ Shards a small random-init Qwen3-style model with FSDP2 (`torch.distributed.fsdp
 the FSDP2 API) over the NeuronCores of one trn2.3xlarge, under `torchrun`, and takes a fixed
 number of synthetic steps for each precision mode in turn:
 
-  bf16         baseline: bf16 compute, bf16 (sharded) parameters.
-  fp32-master  fp32 master weights under FSDP2's mixed-precision policy, bf16 compute -- the
-               "FP32 master + BF16 compute" variant, distinct from plain bf16 only if FSDP2's
-               `MixedPrecisionPolicy(param_dtype=bf16)` keeps unsharded params/grads in fp32.
+  bf16         baseline: the model is cast to bf16 before `fully_shard`, so the sharded (master)
+               storage is bf16 too, not just the FSDP2 compute cast.
+  fp32-master  the model is left in its build-time dtype (fp32) before `fully_shard`; the same
+               `MixedPrecisionPolicy(param_dtype=bf16)` as `bf16` casts to bf16 for the unsharded
+               (all-gathered) compute copy only. `bf16` and `fp32-master` therefore request the
+               identical compute dtype and differ only in the sharded master storage dtype; both
+               are recorded in `precision_config` (`master_dtype_before_wrap`/`master_dtype_after_wrap`).
+               An earlier version of this script left the model in fp32 before `fully_shard` for
+               *both* modes (nothing cast `bf16` to bf16 before wrapping), so the two modes ran
+               the identical configuration; this is fixed below.
   float8       swaps every Linear for torchao's `Float8Linear` (dynamic per-tensor e4m3 scaling,
                the path torchtitan calls `float8`) before FSDP2 wraps the model.
   mxfp8        swaps every Linear for torchao's `MXFP8Linear` (block-scaled e4m3, the path
@@ -218,6 +224,15 @@ def fsdp2_wrap(model: nn.Module, mesh, param_dtype):
     return model
 
 
+def _local_param_dtype(model: nn.Module) -> str:
+    """The sharded (master, persistent) storage dtype of the first parameter -- `.to_local()`
+    unwraps the `DTensor` FSDP2's `fully_shard` produces; this is the dtype the `bf16` and
+    `fp32-master` modes are supposed to differ on, independent of `MixedPrecisionPolicy.param_dtype`
+    (which only names the unsharded, all-gathered compute copy's dtype, not this one)."""
+    p = next(model.parameters())
+    return str((p.to_local() if hasattr(p, "to_local") else p).dtype)
+
+
 def one_step(model, opt, ids, labels, capture_fp8_ops: bool = False, dispatch_log_path: str = None):
     t0 = time.time()
     cap = _Fp8OpCapture() if capture_fp8_ops else contextlib.nullcontext()
@@ -258,12 +273,20 @@ def run_mode(mode: str, rank: int, world: int, mesh, dev, a) -> dict:
             convert_mxfp8(model, kernel_preference="AUTO")
         elif mode == "mxfp8-neuron":
             convert_mxfp8(model, kernel_preference="NEURON")
+        elif mode == "bf16":
+            # Cast the master storage to bf16 *before* `fully_shard`: FSDP2's sharded parameter
+            # keeps whatever dtype it had at wrap time, and `MixedPrecisionPolicy.param_dtype`
+            # below only names the unsharded (all-gathered) compute copy's dtype, not this one.
+            # `build_model` returns fp32 parameters (no cast of its own), so without this line
+            # "bf16" mode's master storage would stay fp32 -- identical to "fp32-master".
+            model = model.to(torch.bfloat16)
+        master_dtype_before_wrap = _local_param_dtype(model) if mode in ("bf16", "fp32-master") else None
         param_dtype = torch.bfloat16
         model = fsdp2_wrap(model, mesh, param_dtype)
-        if mode == "fp32-master":
-            for p in model.parameters():
-                if p.dtype != torch.float32:
-                    p.data = p.data.float()
+        if mode in ("bf16", "fp32-master"):
+            precision_config = {"master_dtype_before_wrap": master_dtype_before_wrap,
+                                 "master_dtype_after_wrap": _local_param_dtype(model),
+                                 "mp_param_dtype": str(param_dtype), "mp_reduce_dtype": "torch.float32"}
         opt = torch.optim.AdamW(model.parameters(), lr=1e-5)
         torch.manual_seed(1234 + rank)
         steps = []
@@ -288,7 +311,7 @@ def run_mode(mode: str, rank: int, world: int, mesh, dev, a) -> dict:
                 "precision_config": precision_config}
     except Exception as e:  # noqa: BLE001 -- the exception itself is the evidence for this mode
         tb = traceback.format_exc()
-        neuron_frames = [l for l in tb.splitlines() if "site-packages" in l and
+        neuron_frames = [l for l in tb.splitlines() if l.strip().startswith("File \"") and
                           ("neuron" in l.lower() or "torchao" in l.lower() or "fsdp" in l.lower())]
         log(rank, f"{mode} raised {type(e).__name__}: {e}")
         # precision_config, when set (float8), names the exact scale configuration
@@ -364,19 +387,29 @@ def main() -> None:
 
         dispatch_log_ever_matched = any(dispatch_log(m).get("matched_scaled_mm_line_count", 0) > 0
                                          for m in a.modes.split(","))
+        # `checks` holds only run-validity conditions (a false value here means this run is not
+        # trustworthy evidence, not that FP8 failed to train -- that is `observations`, below).
+        # `any_fp8_mode_ran_and_dispatched_fp8_op`/`dispatch_debug_log_observed_any_scaled_mm_call`/
+        # `fp8_modes_dispatch_log_shows_float8_dtype` used to live in `checks`: on `trn2`, where
+        # no FP8 mode is expected to dispatch a real FP8 op, that made `passed` false on every
+        # correct run of this example, indistinguishable from a broken one. They are
+        # observations of what this run found, not conditions the run must meet.
         out = {"device": str(dev), "backend": backend, "world_size": world, "modes": results,
                "checks": {"device_is_neuron": str(dev).startswith("neuron"),
                           "every_mode_attempted": all(m in results for m in a.modes.split(",")),
                           "bf16_ran": results.get("bf16", {}).get("ran") is True,
                           "bf16_weights_moved": results.get("bf16", {}).get("weights_moved") is True,
-                          "fp8_dispatch_capture_negative_control_clean": no_fp8_clean,
-                          "any_fp8_mode_ran_and_dispatched_fp8_op": any(
+                          "fp8_dispatch_capture_negative_control_clean": no_fp8_clean},
+               # The dispatch-debug-log detector below has a negative control (bf16/fp32-master
+               # show zero matched lines) but no positive control in this result: no mode in this
+               # example has been shown, on this chip, to make it log a real `_scaled_mm` match.
+               # An empty `dispatch_debug_log_observed_any_scaled_mm_call` is therefore evidence
+               # that no mode's `_scaled_mm` call was logged, not proof the detector would catch
+               # one if it happened.
+               "observations": {"any_fp8_mode_ran_and_dispatched_fp8_op": any(
                               results[m].get("fp8_op_dispatched") for m in fp8_modes),
-                          # Whether torch_neuronx's own C++ dispatcher ever logged a _scaled_mm
-                          # line at all in this SDK build -- if this is false for every mode
-                          # (including the fp8 ones), the dispatch-debug-log layer of evidence is
-                          # unavailable here, which this result records rather than hides.
                           "dispatch_debug_log_observed_any_scaled_mm_call": dispatch_log_ever_matched,
+                          "dispatch_debug_log_has_positive_control": False,
                           "fp8_modes_dispatch_log_shows_float8_dtype": {
                               m: dispatch_log(m).get("a_matched_line_names_a_float8_dtype", False)
                               for m in fp8_modes}}}
