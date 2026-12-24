@@ -42,9 +42,26 @@ GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64=$(base64 <"$key_dir/id_ed25519.pub" | tr -d '\n
 # bash's "read -a" below still parses a lone space into zero words) by default, i.e.
 # neuron_gsm8k.yaml's own values with nothing added.
 : "${GRPO_ROLLOUT_OVERRIDES:= }"
+# GRPO_NEURON_DEVICES (optional): how many whole Neuron devices (and the same number of EFA
+# interfaces) each pod requests, 1 by default (today's TP<=2 setup, one Neuron device and its one
+# EFA, unchanged). Each requested device contributes two logical NeuronCores (see grpo-head.sh's
+# own "ray start" comment), so GRPO_NEURON_DEVICES=4 is TP=8. The cluster's k8s-neuron-scheduler
+# only accepts certain device counts for trn2.48xlarge (1 and 4 confirmed on this cluster; 2 and
+# 16 were rejected outright with "does not support requests for device: N", not a scheduling
+# conflict -- checked directly, not assumed). GRPO_NEURON_DEVICES=1 keeps using the default
+# scheduler (nothing new to deploy); any other value needs the my-scheduler/k8s-neuron-scheduler
+# extender pair this project deployed into kube-system (see PROGRESS.md) to even request more than
+# one device.
+: "${GRPO_NEURON_DEVICES:=1}"
+if [ "$GRPO_NEURON_DEVICES" -eq 1 ]; then
+  GRPO_SCHEDULER_NAME=default-scheduler
+else
+  GRPO_SCHEDULER_NAME=my-scheduler
+fi
 export GRPO_MODEL_HF_REPO_VALUE=$MODEL_HF_REPO GRPO_MODEL_REVISION_VALUE=$MODEL_REVISION \
   GRPO_BUCKET_MB_VALUE=$GRPO_BUCKET_MB GRPO_TIMING_VARIANT_VALUE=$GRPO_TIMING_VARIANT \
-  GRPO_ROLLOUT_OVERRIDES_VALUE=$GRPO_ROLLOUT_OVERRIDES
+  GRPO_ROLLOUT_OVERRIDES_VALUE=$GRPO_ROLLOUT_OVERRIDES GRPO_NEURON_DEVICES_VALUE=$GRPO_NEURON_DEVICES \
+  GRPO_SCHEDULER_NAME_VALUE=$GRPO_SCHEDULER_NAME
 
 exec python3 ../../common/run_example.py \
   --job-file kubernetes/grpo-verl-two-node.yaml --job grpo-verl-two-node-head --configmap grpo-verl-two-node-scripts \
@@ -52,7 +69,9 @@ exec python3 ../../common/run_example.py \
   --file grpo_two_node_result.py --file efa_iface.sh --file hw_counters.sh \
   --file patches/verl-hardware-plugin-sampler.patch --file patches/verl-hardware-plugin-timing.patch \
   --file patches/verl-hardware-plugin-timing-fixed.patch --file patches/verl-hardware-plugin-timing-fixed2.patch \
+  --file patches/verl-hardware-plugin-timing-fixed2-efa.patch \
   --placeholder GRPO_TWO_NODE_SSH_PRIVATE_KEY_B64 --placeholder GRPO_TWO_NODE_SSH_PUBLIC_KEY_B64 \
   --placeholder GRPO_MODEL_HF_REPO_VALUE --placeholder GRPO_MODEL_REVISION_VALUE --placeholder GRPO_BUCKET_MB_VALUE \
   --placeholder GRPO_TIMING_VARIANT_VALUE --placeholder GRPO_ROLLOUT_OVERRIDES_VALUE \
+  --placeholder GRPO_NEURON_DEVICES_VALUE --placeholder GRPO_SCHEDULER_NAME_VALUE \
   --timeout 7500

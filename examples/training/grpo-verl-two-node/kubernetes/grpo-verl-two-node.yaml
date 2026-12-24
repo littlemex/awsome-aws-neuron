@@ -64,6 +64,7 @@ spec:
         app.kubernetes.io/component: worker
     spec:
       restartPolicy: Never
+      schedulerName: GRPO_SCHEDULER_NAME_VALUE
       tolerations:
         - key: aws.amazon.com/neuron
           operator: Exists
@@ -99,8 +100,8 @@ spec:
               cpu: "10"
               memory: 110Gi
             limits:
-              aws.amazon.com/neuron: 1
-              vpc.amazonaws.com/efa: 1
+              aws.amazon.com/neuron: GRPO_NEURON_DEVICES_VALUE
+              vpc.amazonaws.com/efa: GRPO_NEURON_DEVICES_VALUE
               memory: 110Gi
           volumeMounts:
             - name: scripts
@@ -148,6 +149,7 @@ spec:
         app.kubernetes.io/component: head
     spec:
       restartPolicy: Never
+      schedulerName: GRPO_SCHEDULER_NAME_VALUE
       tolerations:
         - key: aws.amazon.com/neuron
           operator: Exists
@@ -185,8 +187,8 @@ spec:
               cpu: "10"
               memory: 110Gi
             limits:
-              aws.amazon.com/neuron: 1
-              vpc.amazonaws.com/efa: 1
+              aws.amazon.com/neuron: GRPO_NEURON_DEVICES_VALUE
+              vpc.amazonaws.com/efa: GRPO_NEURON_DEVICES_VALUE
               memory: 110Gi
           volumeMounts:
             - name: scripts

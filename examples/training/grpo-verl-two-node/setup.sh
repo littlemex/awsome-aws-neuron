@@ -58,13 +58,17 @@ grep -q 'TransferQueue==0.1.12' /opt/plugin/scripts/accelerators/neuron/setup_ne
 # so every rollout request is rejected with HTTP 400. The patch turns that guard off in the plugin's rollout server.
 git -C /opt/plugin apply /opt/grpo/verl-hardware-plugin-sampler.patch
 # Adds [TAI-TIMING] logger.info lines to checkpoint_engine.py, nixl_transport.py and
-# worker_extension.py (verl-hardware-plugin-timing.patch), or the same lines plus one or two
+# worker_extension.py (verl-hardware-plugin-timing.patch), or the same lines plus one or more
 # fixes to the receiver's device->host round trip that those logs measured as the dominant
 # per-byte cost of the whole sync (verl-hardware-plugin-timing-fixed.patch,
-# verl-hardware-plugin-timing-fixed2.patch; see each patch's own comments). None of the three
-# changes which tensor is sent or where it ends up, so any is safe to apply on every run of this
-# example; GRPO_TIMING_VARIANT selects which (plain timing instrumentation by default, matching
-# every earlier result in results/verl-scale/).
+# verl-hardware-plugin-timing-fixed2.patch; see each patch's own comments), or fixed2 plus a
+# rewrite of nixl_transport.py's efa_interface() to discover this Pod's own Neuron/EFA topology
+# from neuron-ls/sysfs instead of a node-wide, minor-number-indexed table that breaks once a Pod
+# has only some of a node's 16 Neuron devices and EFA interfaces, needed for GRPO_NEURON_DEVICES>1
+# (verl-hardware-plugin-timing-fixed2-efa.patch; see that patch's efa_interface() comment). None
+# of these changes which tensor is sent or where it ends up, so any is safe to apply on every run
+# of this example; GRPO_TIMING_VARIANT selects which (plain timing instrumentation by default,
+# matching every earlier result in results/verl-scale/).
 : "${GRPO_TIMING_VARIANT:=timing}"
 git -C /opt/plugin apply "/opt/grpo/verl-hardware-plugin-${GRPO_TIMING_VARIANT}.patch"
 # The installer ends with an import check of the training engine. It needs the settings the guide sets only
