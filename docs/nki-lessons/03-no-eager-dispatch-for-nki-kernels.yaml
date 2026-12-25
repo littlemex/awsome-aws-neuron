@@ -1,0 +1,54 @@
+id: "no-eager-dispatch-for-nki-kernels"
+title: "NKI kernels have no eager dispatch; they only run through torch.compile"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+symptom: >
+  An attempt to call an NKI kernel directly, without torch.compile, to test
+  whether the compiled graph itself was inserting extra copies or syncs
+  around a write.
+
+root_cause: >
+  `nki_kernel_wrapper` is a HigherOrderOperator with a dispatch kernel only
+  for the compiled path; there is no eager-mode dispatch kernel registered
+  for it at all.
+
+detection: >
+  The call fails immediately with: NotImplementedError("could not find
+  kernel for HigherOrderOperator nki_kernel_wrapper at dispatch key
+  DispatchKey.PrivateUse1"). This exact error means eager dispatch was
+  attempted, not that anything about the kernel itself is wrong.
+
+fix_or_workaround: >
+  Any NKI kernel can only be exercised through
+  torch.compile(backend=register(), fullgraph=True, dynamic=False) (or the
+  equivalent compiled entry point for your stack). A question like "is the
+  compiled graph adding overhead around this kernel" has to be answered by
+  comparing the compiled graph's own trace or profile, not by trying an
+  eager fallback -- none exists.
+
+evidence:
+  - kind: "measured"
+    value: "NotImplementedError('could not find kernel for HigherOrderOperator nki_kernel_wrapper at dispatch key DispatchKey.PrivateUse1')"
+    unit: "n/a (verbatim exception text)"
+    how_measured: "direct eager call to an NKI write-only kernel, bypassing torch.compile entirely"
+    ref: "eager-call probe of a write-only kernel"
+
+related: ["undeclared-alias-invisible-write"]
+open_questions: []

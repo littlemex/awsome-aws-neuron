@@ -1,0 +1,32 @@
+name: NKI lessons schema validation
+
+on:
+  pull_request:
+    paths:
+      - "docs/nki-lessons/**"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate NKI lesson/benchmark/know-how records against their schemas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout PR Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install validator dependencies
+        run: pip install pyyaml jsonschema
+
+      - name: Validate docs/nki-lessons records
+        run: python3 docs/nki-lessons/validate.py

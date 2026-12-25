@@ -1,0 +1,96 @@
+id: "collective-bandwidth-gap"
+title: "A kernel-level collective (ncc.all_reduce) can be much slower than the framework's own collective, and needs a real multi-rank launch to even run"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+symptom: >
+  (a) An attempt to call ncc.all_reduce from inside a single-process
+  verification harness, with tensor-parallel degree 1 as a degenerate case,
+  failed to even trace. (b) Once correctly launched at real TP=4, the
+  collective was numerically correct but fusing it into a kernel's critical
+  path made the full kernel run ~2.1x slower than the unfused version.
+
+root_cause: >
+  (a) ncc.all_reduce requires a real multi-rank launch context (a root
+  communication id plus a registered device mesh) even for a degenerate
+  single-rank call; a single-process harness cannot provide this, so NKI's
+  fake-tensor shape inference fails outright. (b) The kernel-level
+  collective's effective bandwidth at this tile shape was far below the
+  framework's own torch-level collective at the identical transfer size; the
+  compile log for the slow path showed it falling back to an HBM
+  intermediate buffer. The byte accounting behind the two bandwidth figures
+  was not fully reconciled before the session ended: the slower figure uses
+  the per-LNC-program transfer size (~38.8 MB) while the faster figure uses
+  the full tensor (~77.6 MB); a like-for-like comparison would put the gap
+  closer to ~50x than the ~100x a naive division suggests, and neither
+  figure's timing states a sync method (see lesson
+  readback-sync-bandwidth-illusion), so the true gap could be smaller still.
+
+detection: >
+  (a) AttributeError("'NoneType' object has no attribute '_value'") when
+  calling a kernel that uses ncc.all_reduce inside a single-process harness.
+  (b) Measure the collective's isolated bandwidth against the framework's
+  own torch-level all-reduce at the identical total transfer size before
+  fusing it into anything; watch the compile log for "Falling back to
+  intermediate buffer in HBM".
+
+fix_or_workaround: >
+  Any kernel using a kernel-level collective needs a real multi-rank spawn
+  harness to be exercised at all -- a single-process smoke test cannot even
+  compile-check it. Measure the collective's isolated bandwidth first, with
+  matching byte counts and a stated sync method on both sides of the
+  comparison. Treat a gap of an order of magnitude or more against the
+  framework's torch-level collective as a stop sign for that fusion, not
+  something to tune away with loop-structure or call-count changes --
+  reducing the call count (37 to 10 across tasks) and switching the loop
+  between a statically unrolled Python loop and a dynamic (nl.fori_loop)
+  loop did not move this number in this session; the underlying cause was
+  not identified.
+
+evidence:
+  - kind: "measured"
+    value: "AttributeError(\"'NoneType' object has no attribute '_value'\")"
+    unit: "n/a (verbatim exception text)"
+    how_measured: "attempted ncc.all_reduce call inside the single-process verification harness at TP=1"
+    ref: "plumbing check of an AR-fused kernel in the single-process harness"
+  - kind: "measured"
+    value: "0.999975"
+    unit: "cosine similarity vs. CPU reference"
+    how_measured: "real 4-rank (TP=4) launch, numerical correctness check"
+    ref: "AR-fused kernel correctness check at real TP=4"
+  - kind: "measured"
+    value: "~2.1x slower"
+    unit: "ratio of standalone warm time vs. the unfused kernel"
+    how_measured: "production-shape standalone warm timing (full-readback sync, same caveat as lesson readback-sync-bandwidth-illusion), fused-vs-unfused comparison"
+    ref: "AR-fused kernel production-shape timing"
+  - kind: "measured"
+    value: "~0.84 (per-LNC-program transfer size, ~38.8 MB; sync method not stated)"
+    unit: "GB/s"
+    how_measured: "isolated ncc.all_reduce bandwidth, matmul-free, full per-layer tensor, wall-clock timed; sync method not stated in the source for this number"
+    ref: "isolated all-reduce-only kernel diagnostics (call-count and loop-structure variants)"
+    note: "byte count and sync method differ from the ~86 GB/s figure below; a like-for-like comparison (same ~77.6 MB total) would put this closer to ~1.7 GB/s and the gap closer to ~50x, not the ~100x a naive division suggests -- not reconciled in this session"
+  - kind: "measured"
+    value: "~86 (full tensor, ~77.6 MB; sync method not stated)"
+    unit: "GB/s"
+    how_measured: "framework's own torch-level all_reduce collective at the identical tensor size; sync method not stated in the source for this number"
+    ref: "production-shape SOL microbenchmark of the framework's own collective"
+
+related: ["readback-sync-bandwidth-illusion", "isolated-bench-not-transferable", "profile-opcodes-semaphore-share"]
+open_questions:
+  - "Why ncc.all_reduce falls back to an HBM intermediate buffer at this specific tile shape, and whether a different tiling would avoid the fallback, was not investigated further in this session once the ~100x gap was confirmed robust to loop/call-count changes."

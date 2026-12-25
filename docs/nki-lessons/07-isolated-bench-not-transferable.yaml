@@ -1,0 +1,72 @@
+id: "isolated-bench-not-transferable"
+title: "Isolated micro-benchmark wins do not reliably transfer to the full model"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-25/2026-12-26"
+
+symptom: >
+  A recurring pattern in one session: a change measured a large win in an
+  isolated kernel micro-benchmark, but delivered little or no improvement --
+  or turned out to be an invalid measurement -- once wired into the full
+  model and re-measured end to end. Observed at least 3 separate times.
+
+root_cause: >
+  An isolated micro-benchmark removes context the full kernel still has
+  (other memory traffic competing for the same engines, scheduling/overlap
+  decisions the compiler makes differently with more surrounding work), and
+  -- as the readback-sync-bandwidth-illusion and undeclared-alias-invisible-write
+  lessons show -- sometimes the isolated benchmark's own measurement method
+  is simply wrong, not just unrepresentative.
+
+detection: >
+  Compare the isolated micro-benchmark's claimed improvement, in percent,
+  against the same change's effect on the full end-to-end A/B. A large gap
+  between the two (not just "diluted", but near zero, or a measurement that
+  cannot be reproduced once wired into the real call path) is this pattern.
+
+fix_or_workaround: >
+  Treat an isolated kernel micro-benchmark number as a hypothesis, not a
+  result. Re-measure the full model end to end after every kernel-level
+  change before claiming credit for it. When an isolated win does not
+  transfer, check the readback-sync-bandwidth-illusion and
+  undeclared-alias-invisible-write lessons first -- the isolated number
+  itself may not have measured what it claimed to. Set a numeric bar (e.g.
+  "this fusion only continues if it halves the targeted sub-operation's
+  measured end-to-end cost") before starting, and actually stop when the
+  end-to-end measurement misses it.
+
+evidence:
+  - kind: "measured"
+    value: "isolated speedup invalid (partly dead-code-elimination-inflated; later improvement claims retracted) vs. no measurable full-model change"
+    unit: "ratio / percent"
+    how_measured: "isolated write benchmark (private vs. shared buffer placement for two intermediate tensors) vs. full 36-layer model A/B; the isolated figure (~77x) was found partly inflated by dead-code elimination in the isolated benchmark itself"
+    ref: "intermediate-buffer placement change, isolated benchmark and full-model A/B"
+  - kind: "measured"
+    value: "isolated: ~3.0 to ~3.69-3.71 GB/s (roughly 19% less time) at chunk width 512 -> 4096; production: 0.27-1.02 percentage point full-model A/B change at chunk width 512 -> 1024"
+    unit: "GB/s (isolated) / percentage points (full-model A/B)"
+    how_measured: "full-readback isolated write-chunk-width benchmark (512 -> 4096) vs. full 36-layer model A/B with the real kernel widened only to 512 -> 1024 (4096 is not reachable in the real kernel -- see lesson matmul-free-dim-512); the two widths differ, so this is not a like-for-like transfer test"
+    ref: "write chunk-width change, isolated benchmark (4096) and full-model A/B (1024)"
+  - kind: "measured"
+    value: "retracted (write never visible under any read path that executed)"
+    unit: "n/a"
+    how_measured: "attempted-aliasing kernel (without declaring operand_output_aliases) + static-indexing combination measured up to ~80GB/s in isolation (sync method not stated in the source for this number); the same combination wired into the real kernel showed no visible write at all (see lesson undeclared-alias-invisible-write)"
+    ref: "attempted-aliasing + static-indexing combination, isolated benchmark vs. real-kernel wiring"
+
+related: ["readback-sync-bandwidth-illusion", "undeclared-alias-invisible-write", "matmul-free-dim-512", "collective-bandwidth-gap", "profile-opcodes-semaphore-share"]
+open_questions:
+  - "Whether any isolated-benchmark win in this codebase measured before this pattern was identified has been re-validated end to end was not fully tracked."

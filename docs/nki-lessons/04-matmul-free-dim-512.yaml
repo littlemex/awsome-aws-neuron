@@ -1,0 +1,69 @@
+id: "matmul-free-dim-512"
+title: "The nc_matmul moving free dimension is capped at 512 on trn2 (nc_version.gen3)"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-25/2026-12-26"
+
+symptom: >
+  An attempt to widen a tiled linear layer's output-block width (used for
+  both the matmul and the following HBM write) above 512 -- to 1024, then to
+  4096 -- to reduce the number of small HBM writes.
+
+root_cause: >
+  NKI enforces this limit at the toolchain level (a torch.compile/dynamo-time
+  assertion) for nc_version=nc_version.gen3; we infer this reflects an
+  underlying hardware constraint on the nc_matmul moving operand's free
+  dimension, though this session only observed the toolchain's own assertion,
+  not a lower-level hardware trace. Either way, 512 is not a kernel-side
+  tile-size parameter with headroom above it.
+
+detection: >
+  torch.compile/dynamo tracing of any kernel calling linear()/nc_matmul with
+  a wider moving operand fails with: AssertionError('Matmul moving free
+  dimension N exceeds max 512 for nc_version=nc_version.gen3') (verbatim),
+  where N is the attempted width. Reproduced at both 4096 and 1024.
+
+fix_or_workaround: >
+  Keep every individual nc_matmul call's moving free dimension <= 512 on
+  trn2 -- treat 512 as the ceiling to design around, not a tuning target.
+  Accumulating several <=512-wide matmul results into one SBUF tile before
+  issuing a single wider DMA write is one way to work around the write
+  chunk-size limit without violating the matmul instruction's own
+  constraint, but this exact accumulation approach was not itself tested
+  end to end in this session -- it is not shown to help, only untested. A
+  related, and actually tested, change was widening the write from 512 to
+  1024 (see lesson isolated-bench-not-transferable for the isolated-vs-full
+  comparison): the full-model A/B moved by only about 0.27-1.02 percentage
+  points for that change. Always re-measure end to end before trusting an
+  isolated saving.
+
+evidence:
+  - kind: "measured"
+    value: "AssertionError('Matmul moving free dimension 4096 exceeds max 512 for nc_version=nc_version.gen3')"
+    unit: "n/a (verbatim exception text)"
+    how_measured: "torch.compile/dynamo trace failure with the down-projection's chunk width set to 4096"
+    ref: "device log of a decoupled down-projection write-width probe"
+  - kind: "measured"
+    value: "AssertionError('Matmul moving free dimension 1024 exceeds max 512 for nc_version=nc_version.gen3')"
+    unit: "n/a (verbatim exception text)"
+    how_measured: "same probe reproduced at chunk width 1024"
+    ref: "device log of the same probe, boundary value and uniform-value variants"
+
+related: ["isolated-bench-not-transferable"]
+open_questions:
+  - "Open and unresolved: an earlier production-kernel run at a block width of 1024 completed and produced full-model A/B numbers (not merely a correctness pass), yet a later probe at the same width of 1024 hit the AssertionError above on a different code path. Whether the two runs differed in operand role, code path, or some other factor was not established in this session. Treat 1024 as unverified until this is resolved -- do not assume it is safe just because one earlier run appeared to pass."

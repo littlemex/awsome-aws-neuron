@@ -1,0 +1,54 @@
+# Blank template for one NKI lesson record. Copy this file to a new
+# `<id>.yaml` in this directory, fill every field, and validate it against
+# `schema.json` (see README.md for how) before committing.
+#
+# Rules (see ../nki-optimization-lessons.md and schema.json for the full
+# description of each field):
+#   - Never guess a version or hardware field. If it is not in your sources,
+#     write "unknown". Write "n/a" only when the field genuinely does not
+#     apply (e.g. a tooling lesson with no device dependency).
+#   - Every number in `evidence` must say how it was measured, including the
+#     sync method for a timing number ("tiny-readback" or "full-readback" --
+#     see benchmark-result-template.yaml). A number without a sync method is
+#     not a timing number you may quote.
+#   - status: "confirmed" only once reproduced on real hardware with a clear
+#     root cause. Use "suspected" if not, and "withdrawn" if a later
+#     measurement disproved an earlier claim in this same record (keep the
+#     history, add a `note` to the retracted evidence entry, do not delete).
+
+id: "" # stable slug, lowercase-hyphenated, matches this filename
+title: ""
+status: "" # confirmed | suspected | withdrawn
+
+tested_on:
+  instance_type: "" # e.g. "trn2.3xlarge"
+  neuron_core_gen: "" # e.g. "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: "" # e.g. 2
+  tp_degree: "" # e.g. 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "unknown"
+  torch: "unknown"
+  torch_neuronx_or_libtorch_neuronx_lite: "unknown"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+
+date_measured: "" # YYYY-MM-DD or YYYY-MM-DD/YYYY-MM-DD, JST
+
+symptom: ""
+root_cause: ""
+detection: ""
+fix_or_workaround: ""
+
+evidence:
+  - kind: "measured" # measured | quoted
+    value: ""
+    unit: ""
+    how_measured: "" # must name the sync method for any timing number
+    ref: "" # opaque pointer only -- no account IDs, instance IDs, IPs
+    # note: "" # optional, e.g. "retracted later in the same session"
+
+related: [] # ids of other lesson records
+open_questions: []

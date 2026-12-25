@@ -1,0 +1,197 @@
+id: "profile-opcodes-semaphore-share"
+title: "A flat device-exec-count/host-gap diff clears the graph boundary; profile opcodes to find a synchronization-heavy kernel"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+symptom: >
+  A fused alternative MLP kernel (gated by COSMOS3_NANO_GEN_MEGAKERNEL_MLP,
+  with a second norm-fused variant gated additionally by
+  COSMOS3_NANO_GEN_MEGAKERNEL_MLP_FUSE_NORM) measured a reproducible
+  production-level regression against the unfused default MLP path
+  (token-split variant: +30.8% to +31.7% wall-clock across repeated full
+  36-layer A/B runs; norm-fused variant: +25.06% wall-clock), after two
+  already-tried levers -- DMA engine selection (lesson
+  dge-mode-software-dma-default) and write chunk size (lessons
+  matmul-free-dim-512 and isolated-bench-not-transferable) -- had each been
+  shown not to move the number. The open question was whether the
+  regression's cause sat at the compiled-graph/kernel boundary (extra
+  copies, layout conversions, lost operator fusion, broken overlap with the
+  collective) or inside the kernel's own device execution.
+
+root_cause: >
+  A device-execution-trace diff of the actual production serving path, OFF
+  vs ON (first at 5 profiled generator iterations, then again at 10 to check
+  it held), showed: an identical device-execution-instruction count in both
+  variants (180=180 at 5 iterations, 360=360 at 10); a host-side gap
+  increment of only +3.3% at 5 iterations (and a sign-flipped, noise-level
+  difference of -148.6ms at 10); and zero instances of the all-reduce
+  collective ever overlapping with another device execution in either
+  variant. This finds no sign of extra executions or host-side overhead
+  being inserted at the compiled-graph/kernel boundary -- it does not, by
+  itself, rule out something subtler inside an existing execution (lost
+  fusion that still executes, added layout work folded into an existing op).
+  Device time alone rose +32.06% (5 iterations) / +31.95% (10 iterations),
+  accounting for most of the traced increase in absolute terms (~96%, i.e.
+  2587 of the 2695ms increase at 5 iterations: OFF device=8070.24ms,
+  ON device=10657.22ms; OFF host-gap=3230.81ms, ON host-gap=3338.83ms).
+  But device time plus host-side gap together rose only ~23.8% at 5
+  iterations (11301.05ms -> 13996.05ms), which does not match the
+  separately-measured production wall-clock regression of +30.8% to
+  +31.7%. This mismatch between the device-profile's own total-increase
+  percentage and the wall-clock A/B percentage was not reconciled in this
+  session; the two should not be read as directly corroborating each other
+  just because they are numerically close.
+
+  A follow-up opcode-level profile of standalone NEFFs of the same two
+  kernels at production shapes (compiled separately for this profiling
+  pass; not confirmed to be the literal NEFF objects executed inside the
+  production serving trace above -- cross-checked instead against a
+  separate tiny-readback wall-clock measurement of the same standalone
+  kernels, which is evidence the right standalone NEFF was captured, not
+  evidence it matches the production trace exactly) found: the tool's own
+  per-opcode active_time_percent field is relative to total_exec_time (the
+  EVENT_SEMAPHORE sync-engine opcode alone showed 96.7% of total_exec_time
+  for the token-split variant). Because several engines execute in
+  parallel, summing every engine's own percentage of total_exec_time this
+  way does not partition anything meaningful (not a true 100%), and this
+  per-opcode number disagreed with the profile's own top-level
+  sync_engine_active_time_percent field (2.8%) for a reason not confirmed
+  in this session (the two fields likely use different aggregation
+  methods). To compare the two kernels' shape instead of trusting either of
+  those fields directly, each opcode's active time was re-normalized
+  against the sum of every opcode's own active time across all 5 engines
+  instead -- a "share of summed instruction-time budget" view, not a
+  wall-clock-time view. Under that re-normalization: the default MLP spent
+  ~61.7% of that budget on tensor/MATMUL (38.45%) + tensor/LDWEIGHTS
+  (23.24%) -- real matrix-multiply work -- with EVENT_SEMAPHORE at only
+  ~8.6% summed across engines. The fused kernel's token-split and
+  norm-fused variants (one set of per-engine values, approximately
+  representative of both -- the per-engine split was not reported
+  separately per variant in the source) spent only ~24% on the same two
+  matmul-related opcodes (MATMUL 14.75%/14.49% + LDWEIGHTS 9.37%/9.31%),
+  with EVENT_SEMAPHORE (summed across sync 27.7%, vector 13.6%, tensor
+  7.3%, scalar 7.0%, gpsimd 2.8%) at ~58% -- more than the matmul work
+  itself. The same profile also showed hardware_dynamic_dma_size_percent=0%
+  for both fused variants (all DMA bytes software/GPSIMD-driven -- the same
+  symptom lesson dge-mode-software-dma-default found on an isolated
+  write-only kernel, now confirmed directly on a production-shape kernel).
+
+  Taken together, this profile is consistent with a synchronization-heavy
+  kernel, and we infer that the fused kernel's hand-written, tile-by-tile
+  DMA orchestration (the to_bt_range conversion) is the likely driver -- but
+  this is an inference, not a direct measurement of the critical path:
+  summed EVENT_SEMAPHORE active time across parallel engines can include
+  time spent waiting on a slow DMA engine or another engine, not only
+  "pure" inter-engine coordination overhead, and the simultaneous
+  hardware_dynamic_dma_size_percent=0% finding means the software-DMA-path
+  symptom from lesson dge-mode-software-dma-default has not actually been
+  separated out from the synchronization-share finding here. Neither the
+  default dge_mode nor the one chunk width tried (512->1024, which moved
+  the A/B by only 0.27-1.02 points) removed the regression, but this does
+  not positively rule either one out as a contributor -- lesson
+  dge-mode-software-dma-default separately found hwdge's device-level speed
+  was never established, and no chunk width beyond 1024 was tried in the
+  real kernel (lesson matmul-free-dim-512). No experiment that directly
+  reduced the number of synchronization points was run in this session to
+  confirm the inference.
+
+detection: >
+  When a kernel-level regression is confirmed end to end, first check the
+  graph boundary: diff a production device-execution trace OFF vs ON. An
+  identical device-execution-instruction count and an essentially flat
+  host-side gap find no sign of extra executions or host-side overhead
+  being inserted at the boundary -- but compare total time (device + host
+  gap) against the independently-measured wall-clock regression in absolute
+  terms, not just by eyeballing whether two percentages look similar; a
+  mismatch between them is itself worth recording, not explaining away.
+  Then capture an opcode-level profile of the kernel's own NEFF and compare
+  the share of real compute opcodes (matmul/load-weights) against the
+  sync-primitive opcode(s) -- EVENT_SEMAPHORE on this stack -- normalized
+  against the sum of every opcode's own active time, stating explicitly
+  that this is a share of summed instruction-time budget, not a share of
+  wall-clock time. A kernel whose sync-primitive opcode share approaches or
+  exceeds its own compute-opcode share is a candidate for being
+  synchronization-heavy, but confirm this is not simply reflecting time
+  spent waiting on a slow DMA engine (check hardware_dynamic_dma_size_percent
+  alongside it) before treating synchronization overhead and DMA-engine
+  choice as cleanly separate causes.
+
+fix_or_workaround: >
+  Do not keep re-tuning a lever already shown not to move the isolated or
+  production number (here: default dge_mode, and the one chunk width
+  tried) without a reason to expect a different result -- but do not treat
+  "not shown to help at the settings tried" as "ruled out everywhere";
+  hwdge's own device-level speed and other chunk widths remain untested. A
+  kernel with a high synchronization-primitive opcode share is a candidate
+  for reducing the number of synchronization points its own DMA
+  orchestration issues (coarser tiles, fewer per-layer DMA/orchestration
+  calls) -- a different lever from widening how much each individual write
+  transfers (the chunk-width lever already tried). This lever was
+  identified but not attempted in this session, so it remains a
+  hypothesis, not a verified fix. Always cross-check an opcode-level
+  profile's standalone NEFF against a tiny-readback wall-clock measurement
+  of the same standalone kernel before trusting any opcode-level number
+  from it.
+
+evidence:
+  - kind: "measured"
+    value: "180=180 (5 iters), 360=360 (10 iters)"
+    unit: "device-execution-instruction count, OFF vs ON"
+    how_measured: "device-profile diff of the actual production serving path (scripts/profile_cosmos3_nano.py, TPEngine+Driver+Cosmos3Omni at tp=4), COSMOS3_NANO_GEN_MEGAKERNEL_MLP OFF vs ON"
+    ref: "task76 (5 iters), task80 (10 iters), production device-execution trace diff"
+  - kind: "measured"
+    value: "+3.3% / +108.0ms (5 iters), -148.6ms i.e. noise-level (10 iters)"
+    unit: "host-side gap increment, OFF vs ON"
+    how_measured: "same production device-profile diff as above"
+    ref: "task76, task80"
+  - kind: "measured"
+    value: "device-time-only: +32.06% (5 iters, task76), +31.95% (10 iters, task80), +22.79% (norm-fused variant, task78); device+host-gap combined: +23.8% (5 iters, derived: 11301.05ms -> 13996.05ms)"
+    unit: "percent increment, OFF vs ON"
+    how_measured: "same production device-profile diff; the device-time-only percentage is numerically close to the already-measured production wall-clock regression (+30.8% to +31.7% token-split, +25.06% norm-fused), but the device+host-gap combined percentage (+23.8%) does not match it -- this mismatch was not reconciled in this session"
+    ref: "task76, task78, task80"
+  - kind: "measured"
+    value: "default MLP: tensor/MATMUL 38.45% + tensor/LDWEIGHTS 23.24% = ~61.7%; EVENT_SEMAPHORE ~8.6% (summed across engines)"
+    unit: "percent of re-normalized per-opcode active time (derived by us: sum of all opcodes' own active_time_ns as denominator, not the tool's own total_exec_time-relative percentage)"
+    how_measured: "opcode-level device-profile (neuron-explorer capture -t profile) of a standalone default-MLP NEFF at production shape, cross-checked: total_exec_time 5.239ms vs a separate tiny-readback wall-clock measurement of 5.35-5.37ms for the same standalone kernel"
+    ref: "task77 (opcode capture), task79 (denominator re-derivation from raw ntff.json)"
+  - kind: "measured"
+    value: "fused kernel (token-split/norm-fused, one set of per-engine values reported, approximately representative of both): tensor/MATMUL 14.75%/14.49% + tensor/LDWEIGHTS 9.37%/9.31% = ~24%; EVENT_SEMAPHORE ~58% (sync 27.7%, vector 13.6%, tensor 7.3%, scalar 7.0%, gpsimd 2.8%)"
+    unit: "percent of re-normalized per-opcode active time (derived by us: sum of all opcodes' own active_time_ns as denominator, not the tool's own total_exec_time-relative percentage)"
+    how_measured: "opcode-level device-profile of two standalone fused-kernel NEFFs at production shape, cross-checked: total_exec_time 12.323ms (token-split) / 12.813ms (norm-fused) vs a separate tiny-readback wall-clock measurement of 12.48-12.61ms / 12.94-13.06ms for the same standalone kernels"
+    ref: "task77 (opcode capture), task79 (denominator re-derivation)"
+    note: "the tool's own per-opcode active_time_percent is relative to total_exec_time (EVENT_SEMAPHORE = 96.7% of total_exec_time for token-split). Because engines run in parallel, these percentages can sum to more than 100% of total_exec_time, so they do not directly partition anything. This disagreed with the top-level sync_engine_active_time_percent field (2.8%), which probably uses a different aggregation method -- this was not confirmed in this session. We re-normalized against the sum of all opcodes' own active time instead, to get a comparable 'share of instruction-time budget' between the two kernels; this re-normalized share is an inference about shape, not a direct wall-clock measurement of synchronization cost"
+  - kind: "measured"
+    value: "hardware_dynamic_dma_size_percent=0% (both fused-kernel variants)"
+    unit: "percent"
+    how_measured: "same opcode-level device-profile; all DMA bytes routed through the software/GPSIMD-driven path"
+    ref: "task77"
+    note: "this was not separated out from the EVENT_SEMAPHORE share above -- summed semaphore-wait time can reflect waiting on this slow DMA path rather than being purely independent synchronization overhead; the two findings were not disentangled in this session"
+  - kind: "measured"
+    value: "default MLP: 5.35-5.37ms; token-split: 12.48-12.61ms; norm-fused: 12.94-13.06ms"
+    unit: "ms, tiny-readback warm median"
+    how_measured: "tiny-readback (out[0:1,0:1].cpu()), warm 6 reps (rep0 excluded as compile), N_PROD=9472/D_PROD=4096/F_PROD=3072"
+    ref: "task75"
+    note: "supersedes all earlier full-readback standalone numbers for these three kernels, which are retracted as not comparable (see lesson readback-sync-bandwidth-illusion)"
+
+related: ["readback-sync-bandwidth-illusion", "dge-mode-software-dma-default", "matmul-free-dim-512", "isolated-bench-not-transferable", "collective-bandwidth-gap"]
+open_questions:
+  - "Whether the fused kernel is actually synchronization-bound (vs. the EVENT_SEMAPHORE share reflecting time waiting on the slow software-DMA path found in the same profile) was not disentangled in this session -- no experiment directly reduced the number of synchronization points to test the inference."
+  - "The ~8pp mismatch between the device-profile's own total-time-increase percentage (+23.8% device+host-gap, 5 iters) and the separately-measured production wall-clock regression (+30.8% to +31.7%) was not reconciled."
+  - "Reducing the number of EVENT_SEMAPHORE-issuing synchronization points in the fused kernel's own DMA orchestration (coarser tiles, fewer per-layer calls) was identified as the next lever to try, but was not attempted in this session."
+  - "Why to_bt_range's tile-wise hand-written DMA orchestration specifically requires this much synchronization activity (as opposed to a different orchestration achieving the same correctness with less) was not investigated at the implementation level."

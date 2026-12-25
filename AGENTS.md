@@ -163,6 +163,7 @@ explanation of what is missing.
 | `validation/` | Environment and cluster health validation for Neuron nodes |
 | `observability/` | Monitoring stacks and metrics exporters for Neuron device metrics |
 | `docs/` | Cross-cutting prose documentation (see [docs/README.md](./docs/README.md)) |
+| `skills/` | Agent skills (Claude Code skill format) that serve this repository's own docs and examples to an agent, e.g. a pitfall checklist for a cross-cutting doc under `docs/` |
 
 Placement rules for new content:
 

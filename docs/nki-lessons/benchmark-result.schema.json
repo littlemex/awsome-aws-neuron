@@ -1,0 +1,67 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/littlemex/awsome-aws-neuron/docs/nki-lessons/benchmark-result.schema.json",
+  "title": "NKI/Neuron benchmark result record",
+  "description": "One machine-readable record for one timing/bandwidth number used anywhere in this repository's NKI lessons or docs. A number without a record in this shape may not be quoted -- see the 'A number must say how it was measured' rule in nki-optimization-lessons.md and the skill at skills/neuron-nki-pitfalls/SKILL.md.",
+  "type": "object",
+  "required": [
+    "what_was_timed",
+    "sync_method",
+    "reps",
+    "warm_or_cold",
+    "median",
+    "unit",
+    "baseline",
+    "ref"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "what_was_timed": {
+      "type": "string",
+      "description": "The exact operation timed, specific enough that someone else could re-create it (kernel name, shapes, dtype)."
+    },
+    "sync_method": {
+      "type": "string",
+      "enum": ["tiny-readback", "full-readback", "device-profile", "none-async-unverified"],
+      "description": "How device completion was forced before stopping the clock. 'tiny-readback': a [1,1]-or-similar negligible-size read. 'full-readback': a full-buffer .cpu() read (known to add a large, size-dependent fixed cost -- see lesson readback-sync-bandwidth-illusion; a full-readback number is NOT a bandwidth number unless the readback window itself was also isolated and subtracted, which must be stated in `notes`). 'device-profile': the number came from a device-level profiler (e.g. neuron-explorer), not wall-clock. 'none-async-unverified': no explicit sync was used and device completion was not independently confirmed -- such a number must not be quoted as a timing result anywhere outside this field's own record."
+    },
+    "reps": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Number of repetitions the median/spread below is computed over."
+    },
+    "warm_or_cold": {
+      "type": "string",
+      "enum": ["warm", "cold", "warm_after_cold_first_rep_discarded"],
+      "description": "Whether compilation/first-call cost is included."
+    },
+    "median": {
+      "type": "number",
+      "description": "Median value across reps, in `unit`."
+    },
+    "spread": {
+      "type": "string",
+      "description": "Optional min-max or stddev across reps, as a human-readable string (e.g. '21.0-22.1')."
+    },
+    "unit": {
+      "type": "string",
+      "description": "e.g. 'ms', 'GB/s', 'us'."
+    },
+    "baseline": {
+      "type": "string",
+      "description": "What this result is being compared against (another record's what_was_timed, or 'none' if this is itself the baseline)."
+    },
+    "command_id": {
+      "type": "string",
+      "description": "Opaque SSM/job identifier for this specific run, if one exists, kept only as evidence that the run happened -- never an account id, instance id, or IP. Omit if it reveals nothing useful on its own."
+    },
+    "ref": {
+      "type": "string",
+      "description": "Pointer to the source file/task/kernel this result came from."
+    },
+    "notes": {
+      "type": "string",
+      "description": "Caveats, e.g. that a full-readback window was separately isolated and subtracted, or that this result was later retracted."
+    }
+  }
+}

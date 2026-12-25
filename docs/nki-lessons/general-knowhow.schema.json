@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/littlemex/awsome-aws-neuron/docs/nki-lessons/general-knowhow.schema.json",
+  "title": "General-purpose optimization know-how item",
+  "description": "A short, general methodology item distilled from one or more lesson records, kept separate from Neuron-specific lessons because it generalizes beyond this repository's NKI work. Only items NOT already covered by Neuron Agentic Development (NAD) belong here -- see the file header in general-purpose-knowhow.yaml.",
+  "type": "object",
+  "required": ["id", "statement", "evidence_ids", "scope"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^gok-[0-9]+$",
+      "description": "Stable id, e.g. 'gok-01'."
+    },
+    "statement": {
+      "type": "string",
+      "description": "One or two sentences: what to do, stated as an action."
+    },
+    "evidence_ids": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" },
+      "description": "ids of lesson records (from this directory) that back this item."
+    },
+    "scope": {
+      "type": "string",
+      "description": "Where this applies beyond the specific lesson it was drawn from -- what makes it general-purpose rather than Cosmos3-Nano- or NKI-specific."
+    }
+  }
+}

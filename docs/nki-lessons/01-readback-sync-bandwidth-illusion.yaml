@@ -1,0 +1,93 @@
+id: "readback-sync-bandwidth-illusion"
+title: "A full-buffer .cpu() readback used to sync a timing loop is mistaken for an HBM bandwidth wall"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+  aws_neuronx_tools: "2.34.58.0-e55ceef94"
+
+date_measured: "2026-12-26"
+
+symptom: >
+  A family of NKI write-only kernels, built to isolate HBM write bandwidth from
+  everything else, kept landing at mostly 3.6-4.0 GB/s (one outlier of ~3.0
+  GB/s at chunk width 512) across chunk size, static vs. dynamic indexing, or
+  DMA engine choice -- against a quoted Trainium2 HBM bandwidth of about 2.9
+  TB/s/chip. The gap (roughly three orders of magnitude) was treated for most
+  of a session as a real DMA access-pattern problem.
+
+root_cause: >
+  The benchmark harness synchronized every warm repetition with a full-buffer
+  `result.cpu()` (a [9472,4096] bf16 tensor, ~77MB) to force device completion
+  before stopping the clock. That full readback alone costs roughly 17.7-18.4ms,
+  independent of what the kernel did. The same ~18ms cost appeared in the same
+  range on a plain XLA matmul path that used no NKI kernel at all, proving the measured
+  "bandwidth" was the readback cost of the harness, not a device-side write
+  bandwidth.
+
+detection: >
+  Split one warm call's wall time into three windows: (1) the compiled call
+  itself, (2) a tiny [1,1]-element readback that forces device completion with
+  a negligible host transfer, (3) a full-buffer readback. If window 2 is small
+  and window 3 matches the number you were chasing, you are measuring your own
+  harness's readback cost, not the kernel.
+
+fix_or_workaround: >
+  Never synchronize a per-rep timing loop with a full-buffer `.cpu()`. Use
+  `out[0:1, 0:1].cpu()` (or the smallest slice that forces device completion)
+  instead. Cross-check any wall-clock "bandwidth" number against a device-level
+  profile's own dma_active_time/total_exec_time before trusting it.
+
+evidence:
+  - kind: "measured"
+    value: "mostly 3.6-4.0, one outlier of ~3.0 at chunk width 512"
+    unit: "GB/s"
+    how_measured: "full-readback (wall-clock around call() + out.cpu() on the full output buffer)"
+    ref: "write_only_timing_kernel family; verify_gen_mlp.py run_device_write_only_* stages"
+  - kind: "measured"
+    value: "~0.2-0.4"
+    unit: "ms (compiled-call-only window)"
+    how_measured: "3-way split of one warm call's wall time into a compiled-call window, a tiny-readback window, and a full-readback window; this is the compiled-call window itself"
+    ref: "verify_gen_mlp.py run_device_write_only_declared_alias_hwdge_split_timing and run_device_default_mlp_split_timing (task73/74)"
+  - kind: "measured"
+    value: "~0.25-5"
+    unit: "ms (tiny [1,1]-readback window, varies with how much device work precedes it)"
+    how_measured: "same 3-way split, tiny-readback window"
+    ref: "verify_gen_mlp.py run_device_write_only_declared_alias_hwdge_split_timing and run_device_default_mlp_split_timing (task73/74)"
+  - kind: "measured"
+    value: "17.7-18.4"
+    unit: "ms"
+    how_measured: "full-readback window isolated from the same 3-way split (call_ms / tiny_sync_ms / full_readback_ms)"
+    ref: "verify_gen_mlp.py run_device_write_only_declared_alias_hwdge_split_timing and run_device_default_mlp_split_timing (task73/74)"
+  - kind: "measured"
+    value: "~230"
+    unit: "microseconds (device total_exec_time / dma_active_time)"
+    how_measured: "device-profile (neuron-explorer capture -t profile of the kernel's own NEFF)"
+    ref: "device profile capture of the same write kernel"
+  - kind: "measured"
+    value: "~674"
+    unit: "GB/s (derived: ~155 MB across both LNC programs / ~230us device time from the same capture)"
+    how_measured: "device-profile, derived from the measured value above"
+    ref: "same device profile capture"
+    note: "roughly a quarter of the quoted 2.9 TB/s/chip peak, and over 100x higher than the ~3.6-4 GB/s full-readback-derived figures for this same write -- not itself close to the quoted peak"
+  - kind: "quoted"
+    value: "2.9"
+    unit: "TB/s per chip"
+    how_measured: "quoted-spec (vendor specification, not independently measured in this session)"
+    ref: "AWS Trainium2 architecture documentation"
+
+related: ["undeclared-alias-invisible-write", "isolated-bench-not-transferable", "dge-mode-software-dma-default", "profile-opcodes-semaphore-share"]
+open_questions:
+  - "Whether the ~230us device-measured write time (lesson evidence) still holds once the kernel is embedded in the full 36-layer production call path, rather than measured as an isolated NEFF capture, was not re-checked in this session."

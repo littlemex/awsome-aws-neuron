@@ -1,0 +1,142 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/littlemex/awsome-aws-neuron/docs/nki-lessons/schema.json",
+  "title": "NKI optimization lesson record",
+  "description": "One machine-readable record for one pitfall/lesson learned on real Neuron hardware. Every number quoted from a lesson must trace back to an entry in this record's `evidence` list, and every record must say what hardware and software it was tested on -- a lesson with 'unknown' in tested_on/versions is still valid (it says so honestly), but a lesson that omits these fields is not.",
+  "type": "object",
+  "required": [
+    "id",
+    "title",
+    "status",
+    "tested_on",
+    "versions",
+    "date_measured",
+    "symptom",
+    "root_cause",
+    "detection",
+    "fix_or_workaround",
+    "evidence",
+    "related",
+    "open_questions"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Stable slug, lowercase, hyphen-separated, matching the YAML filename without extension (e.g. 'readback-sync-bandwidth-illusion').",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "title": {
+      "type": "string",
+      "description": "One-line human-readable title."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["confirmed", "suspected", "withdrawn"],
+      "description": "confirmed: reproduced on real hardware with a clear root cause. suspected: observed but not fully isolated/reproduced. withdrawn: an earlier version of this record made a claim later disproved; keep the record (do not delete history) and explain in open_questions or evidence notes why it was withdrawn."
+    },
+    "tested_on": {
+      "type": "object",
+      "description": "The hardware configuration this lesson was observed on. Use the literal string 'unknown' for any field not present in the sources, and 'n/a' only when the field genuinely does not apply (e.g. an operational/tooling lesson with no device dependency). Never guess a value.",
+      "required": ["instance_type", "neuron_core_gen", "lnc", "tp_degree"],
+      "additionalProperties": false,
+      "properties": {
+        "instance_type": {
+          "type": "string",
+          "description": "EC2 instance type, e.g. 'trn2.3xlarge'."
+        },
+        "neuron_core_gen": {
+          "type": "string",
+          "description": "The nc_version/core generation string as it appears in compiler errors or device metadata, e.g. 'nc_version.gen3 (Trainium2, NeuronCore-v3)'."
+        },
+        "lnc": {
+          "type": ["integer", "string"],
+          "description": "Logical NeuronCore configuration (NEURON_LOGICAL_NC_CONFIG), e.g. 2."
+        },
+        "tp_degree": {
+          "type": ["integer", "string"],
+          "description": "Tensor-parallel degree the measurement ran under, e.g. 4."
+        }
+      }
+    },
+    "versions": {
+      "type": "object",
+      "description": "Software versions in effect when this lesson was measured. Use 'unknown' for any value not present in the sources -- do not infer a version from an unrelated document or guess from a package name.",
+      "required": ["neuron_sdk", "neuronx_cc", "nki", "torch", "torch_neuronx_or_libtorch_neuronx_lite", "vllm_neuron", "os_ami"],
+      "additionalProperties": true,
+      "properties": {
+        "neuron_sdk": { "type": "string" },
+        "neuronx_cc": { "type": "string" },
+        "nki": { "type": "string" },
+        "torch": { "type": "string" },
+        "torch_neuronx_or_libtorch_neuronx_lite": {
+          "type": "string",
+          "description": "Record whichever runtime the stack actually used (torch_neuronx vs. libtorch_neuronx_lite are mutually exclusive runtimes in this ecosystem); say which one and its version, or 'not used by this stack' for the other."
+        },
+        "vllm_neuron": { "type": "string" },
+        "os_ami": { "type": "string" }
+      }
+    },
+    "date_measured": {
+      "type": "string",
+      "description": "ISO date or date range (YYYY-MM-DD or YYYY-MM-DD/YYYY-MM-DD) the measurement was taken, in the timezone the source used (JST in this record set)."
+    },
+    "symptom": {
+      "type": "string",
+      "description": "What was observed, before the cause was known."
+    },
+    "root_cause": {
+      "type": "string",
+      "description": "What was actually happening."
+    },
+    "detection": {
+      "type": "string",
+      "description": "How to tell you have hit this, next time."
+    },
+    "fix_or_workaround": {
+      "type": "string",
+      "description": "What to do instead."
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Every number or claim this lesson relies on, each traceable to how it was produced. A lesson may not report a bandwidth/latency number anywhere in its prose that is not backed by an entry here.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "value", "unit", "how_measured", "ref"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["measured", "quoted"],
+            "description": "measured: observed on real hardware in this record's own session. quoted: a vendor specification or external document, not independently measured here."
+          },
+          "value": { "type": "string" },
+          "unit": { "type": "string" },
+          "how_measured": {
+            "type": "string",
+            "description": "The method, including the sync method for any timing number (must say 'tiny-readback' or 'full-readback' per the benchmark-result template, or 'device-profile' for a profiler-reported number, or 'quoted-spec' for a vendor number)."
+          },
+          "ref": {
+            "type": "string",
+            "description": "An opaque pointer to where this came from (a task/kernel name, a file, a command id). No account IDs, instance IDs, IPs, or other environment-specific identifiers."
+          },
+          "note": {
+            "type": "string",
+            "description": "Optional caveat, e.g. that a number was later retracted."
+          }
+        }
+      }
+    },
+    "related": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "ids of other lesson records this one references or depends on. May be empty."
+    },
+    "open_questions": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "What is still unresolved about this lesson. May be empty."
+    }
+  }
+}

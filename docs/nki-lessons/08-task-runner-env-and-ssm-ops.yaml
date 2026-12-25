@@ -1,0 +1,76 @@
+id: "task-runner-env-and-ssm-ops"
+title: "A JSON task runner's own env block can be documentation only, and list-commands --instance-id can silently drop entries"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "n/a (operational/tooling lesson, not device-dependent)"
+  lnc: "n/a"
+  tp_degree: "n/a"
+
+versions:
+  neuron_sdk: "n/a (operational/tooling lesson, not Neuron-SDK-dependent)"
+  neuronx_cc: "n/a"
+  nki: "n/a"
+  torch: "n/a"
+  torch_neuronx_or_libtorch_neuronx_lite: "n/a"
+  vllm_neuron: "n/a"
+  os_ami: "unknown"
+
+date_measured: "2026-12-25"
+
+symptom: >
+  A remote task failed about 84 minutes into an otherwise-idle reserved-
+  accelerator window (elapsed idle-window time when the task failed) with a
+  missing-required-variable error (the
+  ${VAR:?set VAR} shell idiom), because the launcher script that invoked the
+  JSON-driven task runner over SSM Run Command never passed --env for that
+  variable, even though the task's own JSON file had an "env" object that
+  looked like it supplied a default. This happened twice in the same
+  project before the orchestrating script was fixed. Separately, a known SSM
+  command id was missing from `aws ssm list-commands --instance-id <id>`.
+
+root_cause: >
+  The task-definition JSON's "env" block was documentation only: the task
+  runner never read it. Only --env flags passed on the runner's own command
+  line were exported into the remote shell. For the list-commands issue, the
+  --instance-id-filtered listing silently dropped at least one entry present
+  in both the unfiltered listing and a direct get-command-invocation lookup;
+  the cause of the drop itself was not identified.
+
+detection: >
+  Read the task runner's own source to confirm whether a schema field that
+  looks like a default is actually consumed -- do not assume a schema
+  implies behavior. For the listing issue: cross-check a command id against
+  both the unfiltered `list-commands` and `get-command-invocation
+  --command-id <id>` directly; if a filtered listing disagrees with both of
+  those, trust the unfiltered/direct lookup.
+
+fix_or_workaround: >
+  Add a preflight check to the orchestrating script, run before the SSM
+  command is even sent, that scans the task's rendered commands for every
+  ${VAR:?...}-style required variable and refuses to send the task unless
+  every one of those names was supplied via --env on this invocation. This
+  turns a failure that previously surfaced only after a full SSM round trip
+  into an immediate, local error. For auditing what actually ran, use the
+  unfiltered `list-commands` or a direct `get-command-invocation` lookup,
+  not an --instance-id-filtered listing. More generally: do not leave a
+  reserved/paid accelerator idle while debugging -- queue the next
+  measurement or rerun as a background command before spending time on
+  analysis or write-up.
+
+evidence:
+  - kind: "measured"
+    value: "~84"
+    unit: "minutes (elapsed idle-window time when the task failed)"
+    how_measured: "wall-clock gap between the start of the idle window and the task's failure, read from the operational incident log"
+    ref: "task-runner incident log, env-var preflight fix"
+  - kind: "measured"
+    value: "command id present in unfiltered list-commands and get-command-invocation, absent from list-commands --instance-id <id>"
+    unit: "n/a"
+    how_measured: "cross-checked the same command id against both lookup methods"
+    ref: "list-commands --instance-id investigation note"
+
+related: []
+open_questions:
+  - "The root cause of aws ssm list-commands --instance-id silently dropping an entry (a service-side eventual-consistency window, a pagination bug in the query, or something else) was not identified."

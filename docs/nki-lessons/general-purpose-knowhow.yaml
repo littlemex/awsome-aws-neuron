@@ -1,0 +1,109 @@
+# General-purpose optimization know-how, distilled from the lesson records in
+# this directory, kept to items that -- to our knowledge -- are NOT already
+# covered (even partly) by the Neuron Agentic Development (NAD) skills/agents
+# catalogue
+# (https://awsdocs-neuron.readthedocs-hosted.com/en/latest/tools/neuron-agentic-development/index.html
+# -- neuron-nki-writing, neuron-nki-debugging, neuron-nki-profiling,
+# neuron-nki-profile-querying, neuron-explorer-profile-schema, and related
+# agents). An item stays here only if it (a) applies beyond this repository's
+# Cosmos3-Nano/NKI work, (b) is backed by a lesson record's evidence, and
+# (c) changes what someone would actually do next time. Deliberately short --
+# fewer, sharper items are the goal; do not pad this list.
+#
+# Validate against general-knowhow.schema.json (see README.md).
+
+items:
+  - id: "gok-01"
+    statement: >
+      Before tuning a kernel-level change any further, prove that its
+      isolated micro-benchmark win actually transfers to the full model,
+      measured end to end with the same A/B you will report. A win that
+      does not transfer is not a win.
+    evidence_ids: ["isolated-bench-not-transferable"]
+    scope: >
+      Applies to any kernel-level or sub-operation optimization on any
+      accelerator, not just NKI/Trainium -- isolated micro-benchmarks can
+      overstate the effect of local changes once other
+      engines/traffic/scheduling in the full workload are present.
+
+  - id: "gok-02"
+    statement: >
+      Before believing a measured "floor" is a real hardware limit, check
+      the gap against the vendor-quoted spec for that resource. A gap of
+      two or more orders of magnitude is a sign the benchmark method, not
+      the hardware, is the bottleneck.
+    evidence_ids: ["readback-sync-bandwidth-illusion"]
+    scope: >
+      Applies to any bandwidth/latency measurement on any accelerator with a
+      published spec sheet -- a number that implies the hardware is running
+      at a fraction of a percent of its rated peak may be a measurement
+      artifact rather than a genuine finding (this session's own
+      collective-bandwidth-gap lesson found a large gap against a
+      framework-level baseline that was NOT a measurement artifact, so a
+      large gap is a reason to check, not a verdict in itself).
+
+  - id: "gok-03"
+    statement: >
+      Before trusting a measured write/mutation bandwidth, poison the
+      destination buffer and read it back through every path the real
+      caller will actually use. An unchanged poison value means the write
+      was never visible, regardless of how good the bandwidth number looks.
+    evidence_ids: ["undeclared-alias-invisible-write"]
+    scope: >
+      Applies to any in-place/aliased write API on any compiled or JIT
+      accelerator backend (not specific to NKI) -- an undeclared mutation
+      contract is a common source of "fast but wrong" measurements whenever
+      a compiler is free to elide or not-observe a write it was not told
+      about.
+
+  - id: "gok-04"
+    statement: >
+      Before redesigning a memory access pattern to chase a bandwidth
+      number, capture a device-level profile and read which hardware engine
+      actually executed the operation. In this session a write assumed to
+      be on the fast path was found routed through the slow, GPSIMD-driven
+      software DMA path by default, before any access-pattern redesign was
+      attempted.
+    evidence_ids: ["dge-mode-software-dma-default"]
+    scope: >
+      Applies to any heterogeneous accelerator with more than one DMA/data-
+      movement engine (software vs. hardware descriptor generation, multiple
+      DMA queues, etc.) -- redesigning an access pattern is a much bigger
+      investment than reading a profile's engine-utilization fields, and
+      should come second, not first.
+
+  - id: "gok-05"
+    statement: >
+      Before sending a job to paid or reserved hardware (a Capacity Block,
+      a dedicated instance), preflight-check that every environment variable
+      the job's own commands require is actually going to be set -- do not
+      trust a task definition's own "defaults" block unless you have read
+      the runner's source and confirmed it is actually applied.
+    evidence_ids: ["task-runner-env-and-ssm-ops"]
+    scope: >
+      Applies to any remote job runner on any paid or reserved compute,
+      regardless of accelerator -- the cost of a missed required variable is
+      measured in idle reserved-hardware time, not just a failed run.
+
+  - id: "gok-06"
+    statement: >
+      Once a device-execution-count/host-gap diff of a kernel-level A/B
+      finds no sign of extra work at the compiled-graph boundary, capture
+      an opcode-level profile of the kernel itself and compare the
+      real-compute opcode share against the sync-primitive opcode share,
+      normalized against the sum of every opcode's own active time -- a low
+      compute share and a high sync-primitive share may indicate a
+      synchronization-heavy kernel, worth investigating as a different
+      bottleneck from DMA engine choice or chunk size, though not a proof
+      that those levers are ruled out.
+    evidence_ids: ["profile-opcodes-semaphore-share"]
+    scope: >
+      Applies to any kernel-level regression on any accelerator with an
+      opcode/instruction-level profiler and multiple parallel execution
+      engines -- a flat device-exec count and host gap across an A/B,
+      paired with a disproportionate sync-primitive opcode share inside the
+      kernel (normalized the same way), may indicate cross-engine
+      synchronization overhead as a contributing bottleneck, distinct from
+      compute, DMA engine choice, or the compiled-graph boundary -- this was
+      observed on one kernel in this session, not established as a general
+      signature.

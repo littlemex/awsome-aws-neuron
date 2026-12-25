@@ -44,6 +44,7 @@ what actually exists today — not what is planned.
 | [`micro-benchmarks/nixl-weight-transfer`](./micro-benchmarks/nixl-weight-transfer) — nixl RDMA weight-sync transfer over EFA on two trn2.48xlarge nodes: all 16 devices in parallel, and batched vs. per-tensor transfer of a ~400-tensor set | In progress |
 | `validation/` | Planned |
 | [`observability/neuron-observer`](./observability/neuron-observer) — Neuron Observer metrics in Prometheus and Grafana on Amazon EKS | In progress |
+| [`docs/nki-optimization-lessons.md`](./docs/nki-optimization-lessons.md) — pitfalls from a real-hardware NKI optimization session on Trainium2, with a machine-readable record per lesson under [`docs/nki-lessons/`](./docs/nki-lessons/) and the [`neuron-nki-pitfalls`](./skills/neuron-nki-pitfalls/SKILL.md) skill | Exists today |
 
 ## Repository Layout
 
@@ -56,7 +57,8 @@ what actually exists today — not what is planned.
 ├── validation/                  # Environment and cluster health validation tools
 ├── observability/                # Monitoring, metrics exporters, and profiling
 ├── micro-benchmarks/             # Collective-communication and kernel-level micro-benchmarks
-└── docs/                         # Cross-cutting documentation
+├── docs/                         # Cross-cutting documentation
+└── skills/                       # Agent skills that serve this repository's own docs/examples
 ```
 
 See [docs/README.md](./docs/README.md) for the planned layout in more

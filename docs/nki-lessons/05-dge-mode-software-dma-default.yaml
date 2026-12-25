@@ -1,0 +1,69 @@
+id: "dge-mode-software-dma-default"
+title: "dge_mode can default to software DMA via GPSIMD (observed on one kernel); check which engine you actually got"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+  aws_neuronx_tools: "2.34.58.0-e55ceef94"
+
+date_measured: "2026-12-26"
+
+symptom: >
+  Wanting to know whether a slow-looking DMA write was routed through the
+  hardware DMA engine or a software-driven path.
+
+root_cause: >
+  `nisa.dma_copy`'s `dge_mode` parameter defaults to `unknown` (the
+  compiler's choice). For at least one observed kernel this resolved to the
+  GPSIMD-driven software/dynamic-DMA path rather than hardware DMA.
+
+detection: >
+  Capture a device profile of the kernel's NEFF (neuron-explorer, capture -t
+  profile) and read the hardware_dynamic_dma_* / software_dynamic_dma_* /
+  gpsimd_engine_active_time_percent fields. Do not infer the engine choice
+  from wall-clock time alone -- see the caveat in evidence below.
+
+fix_or_workaround: >
+  If the engine choice matters, pass dge_mode=nisa.isa.dge_mode.hwdge,
+  engine=nisa.isa.engine.sync explicitly, and confirm the switch with a
+  profile capture, not just a wall-clock comparison. This is one observed
+  instance, not a claim that the default always resolves to software DMA --
+  and whether hwdge is actually faster at the device level than the software
+  path was not established in this session (the wall-clock comparison below
+  was dominated by a different cost entirely). For general guidance on
+  capturing and querying a Neuron device profile, see the
+  neuron-nki-profiling / neuron-explorer-profile-schema skills under Neuron
+  Agentic Development rather than re-deriving the workflow here.
+
+evidence:
+  - kind: "measured"
+    value: "software_dynamic_dma_size_percent~0.9995, hardware_dynamic_dma_active_time=0, gpsimd_engine_active_time_percent~39%"
+    unit: "n/a (device profile fields)"
+    how_measured: "device-profile (neuron-explorer capture -t profile) of the kernel's own NEFF with dge_mode left at its default"
+    ref: "device profile capture, default dge_mode"
+  - kind: "measured"
+    value: "hardware_dynamic_dma_size_percent~0.9996, GPSIMD engine unused"
+    unit: "n/a (device profile fields)"
+    how_measured: "device-profile, same kernel and write pattern with dge_mode=hwdge, engine=sync set explicitly"
+    ref: "device profile capture, explicit hwdge"
+  - kind: "measured"
+    value: "no change (same ~20-21ms)"
+    unit: "ms"
+    how_measured: "full-readback wall-clock comparison of the two dge_mode variants -- later shown (see lesson readback-sync-bandwidth-illusion) to have been measuring the readback cost, not the DMA engine's own speed"
+    ref: "wall-clock comparison of the default-dge_mode and explicit-hwdge variants"
+    note: "do not conclude from this that dge_mode does not matter -- it changed the device-level engine classification; it simply was not the thing the wall-clock number in this comparison was measuring"
+
+related: ["readback-sync-bandwidth-illusion", "profile-opcodes-semaphore-share"]
+open_questions: []

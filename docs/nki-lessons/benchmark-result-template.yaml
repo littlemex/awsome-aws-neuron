@@ -1,0 +1,20 @@
+# Blank template for one benchmark result record. Validate against
+# benchmark-result.schema.json before quoting the number anywhere.
+#
+# The single most important field is `sync_method`. A "full-readback" number
+# is a harness artifact unless the readback window was separately isolated
+# and subtracted (state that in `notes` if so) -- see lesson
+# readback-sync-bandwidth-illusion. A "none-async-unverified" number must
+# never be quoted as a timing result.
+
+what_was_timed: "" # exact kernel/operation + shapes + dtype
+sync_method: "" # tiny-readback | full-readback | device-profile | none-async-unverified
+reps: 0
+warm_or_cold: "" # warm | cold | warm_after_cold_first_rep_discarded
+median: 0
+spread: "" # optional, e.g. "21.0-22.1"
+unit: "" # e.g. "ms", "GB/s"
+baseline: "" # what this is compared against, or "none"
+command_id: "" # optional, opaque only -- omit if it reveals nothing useful
+ref: "" # file/task/kernel pointer
+notes: "" # optional caveats

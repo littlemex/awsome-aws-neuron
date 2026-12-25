@@ -1,0 +1,78 @@
+id: "undeclared-alias-invisible-write"
+title: "A write into a caller-owned buffer that is not declared as an alias is invisible to the caller"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+symptom: >
+  Kernels that wrote into a caller-passed buffer without declaring the output
+  as an alias of that input, relying on the write being a visible side effect
+  anyway, measured bandwidths much higher than the readback-tax floor (lesson
+  readback-sync-bandwidth-illusion) -- up to roughly 97 GB/s in the best case
+  seen, a figure retracted below. When the same pattern was wired into a real
+  production kernel and the destination buffer was pre-poisoned with NaN, it
+  stayed NaN under both read paths that actually executed; a third attempt (a
+  fully eager call) raised an exception before it could read anything.
+
+root_cause: >
+  The normal calling convention (`wrap_nki` / `NKIHOPCaller.__call__`)
+  hardcodes `operand_output_aliases={}` -- there is no parameter to declare
+  that an output aliases an input. An undeclared mutation is recorded by this
+  backend's own analysis as "Mutated inputs: []": there is no contract for the
+  caller to ever observe it. The only verified-working convention for a real
+  in-place write is to call `nki_kernel_wrapper` directly (bypassing
+  `wrap_nki`) with an explicit, non-empty `operand_output_aliases={<arg
+  index>: <output index>}`, with the kernel returning the SAME input object by
+  identity (no reshape or re-allocation of the returned handle).
+
+detection: >
+  Pre-poison the destination buffer with NaN before the call. Read it back
+  two ways: the call's own return value, and a separate later eager read. If
+  neither clears the poison, the mutation is undeclared and invisible --
+  treat any bandwidth number derived from "it must have written, because the
+  total got faster" as unverified. (A fully eager, non-compiled call is not a
+  usable third check -- it fails outright before reading anything; see lesson
+  no-eager-dispatch-for-nki-kernels.)
+
+fix_or_workaround: >
+  Call `nki_kernel_wrapper` directly with a non-empty `operand_output_aliases`
+  and return the identical input tensor object by identity. Re-measure with
+  the poisoned-buffer test above before trusting the resulting number.
+
+evidence:
+  - kind: "measured"
+    value: "NaN persisted under both read paths that executed; a third, fully eager call raised NotImplementedError and gave no visibility evidence either way"
+    unit: "n/a (correctness probe)"
+    how_measured: "device-profile-independent correctness probe: destination buffer pre-filled with NaN, read via (a) the call's own return value, (b) a separate later eager .cpu(); (c) a fully eager call was attempted but did not execute"
+    ref: "undeclared in-place write kernel probed from 3 read-path attempts"
+    note: "the fully eager read-path attempt (c) failed outright for an unrelated reason before reading anything -- see lesson no-eager-dispatch-for-nki-kernels"
+  - kind: "measured"
+    value: "~3.67"
+    unit: "GB/s (effective, full-readback wall-clock; not device write bandwidth)"
+    how_measured: "full-readback (same wall-clock sync caveat as lesson readback-sync-bandwidth-illusion), same write pattern, re-measured with nki_kernel_wrapper called directly and operand_output_aliases={0:0} declared"
+    ref: "declared-alias write-only kernel, re-measured with the correct calling convention"
+    note: "with declared aliasing the write was visible, but this figure is dominated by the readback cost from lesson readback-sync-bandwidth-illusion and is not the device write bandwidth. The earlier, much larger undeclared-mutation figure for this same write pattern (up to ~97 GB/s) is retracted -- it never actually observed the write. A separate, much larger figure (~282 GB/s) from a different kernel (private-HBM intermediate-buffer placement, not this write pattern) was independently found to be partly dead-code-elimination-inflated -- see lesson isolated-bench-not-transferable -- and should not be conflated with this one."
+  - kind: "measured"
+    value: "nan_frac=0.0, exact_match=True"
+    unit: "n/a (correctness probe)"
+    how_measured: "NaN-poisoned destination buffer, read via the call's own return value and via a separate later eager .cpu(), both clean after declaring operand_output_aliases"
+    ref: "write_only_declared_alias_kernel (task69), correctness check with the corrected calling convention"
+
+related: ["readback-sync-bandwidth-illusion", "no-eager-dispatch-for-nki-kernels", "isolated-bench-not-transferable"]
+open_questions:
+  - "Whether every other in-place-write kernel pattern used elsewhere in this codebase before this finding (anything relying on undeclared mutation) has been re-audited was not fully tracked in this session."
