@@ -24,19 +24,23 @@ accuracy work on this stack (NKI attention, FP8 weights) happens upstream in mer
 
 - One `trn2.3xlarge` instance (not an EKS node — this example runs directly on the instance), from the AWS Deep
   Learning AMI Neuron (Ubuntu 24.04), with its **vLLM inference venv**
-  (`/opt/aws_neuronx_venv_pytorch_inference_vllm_*`), not its torch_neuronx training venv. merlin's
-  `neuron/launch.py` unconditionally imports `libtorch_neuronx_lite`, which on this AMI is only bundled in the
-  vLLM inference venv (confirmed on real hardware, on two different DLAMI/Neuron SDK generations); `nki` and
-  `neuronx-cc` are the same version in both venvs. `run.sh` only checks that the Neuron SDK is present; it does
-  not install it, matching merlin's own
+  (`/opt/aws_neuronx_venv_pytorch_inference_vllm_*`), not its torch_neuronx training venv — merlin's
+  `cosmos3_nano` stack never imports `torch_neuronx` at all (confirmed by grep and by a real run); it goes
+  through `libtorch_neuronx_lite` instead, which `neuron/launch.py` unconditionally imports, and which on this
+  AMI is only bundled in the vLLM inference venv, confirmed on real hardware on two different DLAMI/Neuron SDK
+  generations (the training venv has `torch_neuronx`, which this example does not need, but not
+  `libtorch_neuronx_lite`, which it does). `nki` and `neuronx-cc` are the same version in both venvs. `run.sh`
+  only checks that the Neuron SDK is present; it does not install it, matching merlin's own
   [`pyproject.toml`](https://github.com/uw-syfi/merlin/blob/main/pyproject.toml), which does not declare it as a
   dependency either. `pip install -e` writes into this venv's own `site-packages`, so the user running `run.sh`
   needs write access to it — do not point `VENV_PYTHON` at a second venv created from it with
   `--system-site-packages`: a venv does not see the `site-packages` of the venv that created it (venvs do not
-  nest), only of the real interpreter underneath it, so a nested venv built this way loses `torch`,
-  `torch_neuronx`, `nki` and `libtorch_neuronx_lite` entirely. `run.sh` installs straight into the venv given by
-  `VENV_PYTHON` and pins `torch`, `numpy` and `libtorch-neuronx-lite` to their already-installed versions for
-  that install, so that it does not change a venv that other work on the same instance may also depend on.
+  nest), only of the real interpreter underneath it, so a nested venv built this way loses `torch`, `nki` and
+  `libtorch_neuronx_lite` entirely. `run.sh` installs straight into the venv given by `VENV_PYTHON` and pins
+  `torch`, `nki`, `numpy` and `libtorch-neuronx-lite` specifically to their already-installed versions for that
+  install, and re-checks them afterwards; it does not pin everything merlin's extras could touch in this venv
+  (`transformers`, `safetensors`, `huggingface_hub`, …), so a venv already shared with other work can still see
+  those move.
 - `git` (a recent one: merlin's GitHub repository uses the sha256 object format, not the older sha1 one — see
   `MERLIN_COMMIT` in `run.sh`), and outbound internet access to GitHub, PyPI and the Hugging Face Hub (or see
   "Restricted networks" below for an instance with neither).
@@ -76,7 +80,7 @@ GET URLs for them:
   isolated environment, which needs them too), built on a machine with internet access with
   `pip download --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --python-version 3.12 \
   --implementation cp --abi cp312 --only-binary=:all:`, excluding whatever the Neuron venv already has
-  (`torch`, `torch_neuronx`, `numpy`, `safetensors`, `nki`, …).
+  (`torch`, `libtorch_neuronx_lite`, `numpy`, `safetensors`, `nki`, …).
 - `WEIGHTS_PRESIGNED_URL`: a plain (not gzipped — safetensors do not compress) `.tar` of a local
   `huggingface_hub` download of `nvidia/Cosmos3-Nano` at `MODEL_REVISION`, uploaded with
   `tar -cf - … | aws s3 cp - s3://…` so no ~32 GB intermediate file is needed on the machine that stages it.

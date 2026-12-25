@@ -11,11 +11,12 @@
 # Environment (all optional; shown values are the defaults):
 #   VENV_PYTHON=/opt/aws_neuronx_venv_pytorch_inference_vllm_0_32_0_1_4_0/bin/python3
 #       The Neuron venv already on the instance -- specifically the vLLM inference venv, not the torch_neuronx
-#       training one (see "Prerequisites" in the README for why). Not modified beyond installing merlin's own
-#       extras plus accelerate/psutil (see ACCELERATE_VERSION/PSUTIL_VERSION below); torch, torch_neuronx,
-#       numpy and libtorch_neuronx_lite are pinned to their already-installed versions for that install, and
-#       re-checked afterwards, so that running this example does not change a venv that other work on the same
-#       instance also uses.
+#       training one (see "Prerequisites" in the README for why; cosmos3_nano never imports torch_neuronx, and
+#       this AMI's vLLM inference venv does not have it). Not modified beyond installing merlin's own extras
+#       plus accelerate/psutil (see ACCELERATE_VERSION/PSUTIL_VERSION below); torch, nki, numpy and
+#       libtorch_neuronx_lite are pinned to their already-installed versions for that install and re-checked
+#       afterwards -- but transformers, safetensors, huggingface_hub and the like are not, so a venv already
+#       shared with other work can still see those move.
 #   MERLIN_REPO=$HOME/awsome-aws-neuron-merlin-checkout   where merlin is (or will be) checked out
 #   MERLIN_COMMIT=305ac2a5529eae006a82f22d624bbcb1d8c5d7f21668a2aeff9a18eb0427648c
 #       pinned commit of https://github.com/uw-syfi/merlin (Apache-2.0). This is a 64-character ID, not a typo:
@@ -59,8 +60,9 @@ VENV_BIN="$(dirname "$VENV_PYTHON")"
 export PATH="$VENV_BIN:$PATH"
 
 echo "[RUN] checking this example's own checkout for uncommitted changes (the result records what ran)"
-EXAMPLE_REL="$(git -C "$EXAMPLE_DIR" rev-parse --show-prefix)"
-EXAMPLE_STATUS="$(git -C "$EXAMPLE_DIR" status --porcelain -- "${EXAMPLE_REL:-.}")"
+# "-C $EXAMPLE_DIR" already makes git's cwd this directory, so the pathspec below is relative to it, not to the
+# repo root -- passing the repo-root-relative prefix here too would make git look for a doubly-nested path.
+EXAMPLE_STATUS="$(git -C "$EXAMPLE_DIR" status --porcelain -- .)"
 if [ -n "$EXAMPLE_STATUS" ] && [ "${ALLOW_DIRTY:-}" != "1" ]; then
   echo "[ERROR] $EXAMPLE_DIR has uncommitted changes; commit them, or set ALLOW_DIRTY=1 for a run whose result" \
        "records tree_clean: false" >&2
@@ -69,8 +71,11 @@ fi
 
 echo "[RUN] checking the Neuron SDK already on the instance (this example does not install it)"
 test -x "$VENV_PYTHON" || { echo "[ERROR] $VENV_PYTHON not found -- pass VENV_PYTHON=<path to a Neuron venv's python3>" >&2; exit 1; }
-"$VENV_PYTHON" -c "import torch, torch_neuronx, nki" || {
-  echo "[ERROR] $VENV_PYTHON cannot import torch / torch_neuronx / nki -- this is not a Neuron venv" >&2; exit 1; }
+"$VENV_PYTHON" -c "import torch, nki" || {
+  echo "[ERROR] $VENV_PYTHON cannot import torch / nki -- this is not a Neuron venv" >&2; exit 1; }
+# Not torch_neuronx: merlin/serving/cosmos3_nano never imports it (confirmed by grep and by a real run), and
+# on this AMI the vLLM inference venv that has libtorch_neuronx_lite (checked just below) does not have it --
+# it is only in the separate torch_neuronx training venv, which in turn has no libtorch_neuronx_lite.
 "$VENV_PYTHON" -c "import libtorch_neuronx_lite" || {
   echo "[ERROR] $VENV_PYTHON cannot import libtorch_neuronx_lite, which merlin's neuron/launch.py needs" \
        "unconditionally -- on this AMI that package is only in the vLLM inference venv" \
@@ -83,15 +88,17 @@ test -x "$NEURONX_CC" || { echo "[ERROR] no neuronx-cc next to $VENV_PYTHON (che
 NEURONX_CC_VERSION="$("$NEURONX_CC" --version 2>&1)"
 echo "[RUN] neuronx-cc version: $NEURONX_CC_VERSION (merlin's cosmos3_nano docs were brought up against 2.28.x; later SDKs are expected to work too)"
 
-echo "[RUN] snapshotting the venv's own Neuron/torch/numpy versions, to confirm the install below does not change them"
-STACK_BEFORE="$("$VENV_PYTHON" -c "
-from importlib import metadata
-for n in ('torch', 'torch-neuronx', 'libtorch-neuronx-lite', 'numpy'):
-    try: print(n, metadata.version(n))
-    except metadata.PackageNotFoundError: print(n, 'MISSING')
-")"
+echo "[RUN] snapshotting the venv's own torch/nki/libtorch_neuronx_lite/numpy versions, to constrain the install below to not move them"
 CONSTRAINTS_FILE="$(mktemp)"
-printf '%s\n' "$STACK_BEFORE" | awk '{print $1"=="$2}' > "$CONSTRAINTS_FILE"
+# All four were just confirmed importable (torch, nki, libtorch_neuronx_lite above); a missing
+# metadata.version() for any of them is not "not installed", it is the package metadata disagreeing with what
+# actually imports, so this stops rather than installing with one of them unpinned.
+"$VENV_PYTHON" -c "
+from importlib.metadata import version
+for n in ('torch', 'libtorch-neuronx-lite', 'nki', 'numpy'):
+    print(f'{n}=={version(n)}')
+" > "$CONSTRAINTS_FILE" || { echo "[ERROR] expected package metadata (torch/libtorch-neuronx-lite/nki/numpy) missing even though the import checks above passed -- investigate before proceeding" >&2; exit 1; }
+cat "$CONSTRAINTS_FILE"
 
 echo "[RUN] checking out merlin $MERLIN_COMMIT at $MERLIN_REPO"
 if [ -d "$MERLIN_REPO/.git" ]; then
@@ -124,8 +131,8 @@ else
   "$VENV_PYTHON" -m pip install "accelerate==$ACCELERATE_VERSION" "psutil==$PSUTIL_VERSION"
 fi
 rm -f "$CONSTRAINTS_FILE"
-"$VENV_PYTHON" -c "import torch, torch_neuronx, libtorch_neuronx_lite" || {
-  echo "[ERROR] torch / torch_neuronx / libtorch_neuronx_lite no longer import after installing merlin's extras" >&2; exit 1; }
+"$VENV_PYTHON" -c "import torch, nki, libtorch_neuronx_lite" || {
+  echo "[ERROR] torch / nki / libtorch_neuronx_lite no longer import after installing merlin's extras" >&2; exit 1; }
 
 echo "[RUN] placing the nvidia/Cosmos3-Nano checkpoint (OpenMDW 1.1, no token needed) at $MODEL_PATH, revision $MODEL_REVISION"
 if [ -n "${WEIGHTS_PRESIGNED_URL:-}" ]; then

@@ -27,7 +27,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SHIPPED_SCRIPTS = ("run.sh", "write_result.py")
-PACKAGES = ("torch", "torch-neuronx", "libtorch-neuronx-lite", "neuronx-cc", "nki", "diffusers", "transformers",
+PACKAGES = ("torch", "libtorch-neuronx-lite", "neuronx-cc", "nki", "diffusers", "transformers",
             "safetensors", "numpy", "accelerate", "psutil")
 EXPECTED_SIZE = (832, 480)  # --width 832 --height 480, as run.sh calls neuron.generate
 WROTE_LINE = re.compile(r"wrote .*\(full request incl\. CPU VAE decode")
@@ -127,7 +127,7 @@ def main() -> None:
     inst_type = instance_type()
 
     checks = {
-        "neuron_sdk_present": all(version(n) for n in ("torch", "torch-neuronx", "libtorch-neuronx-lite")),
+        "neuron_sdk_present": all(version(n) for n in ("torch", "libtorch-neuronx-lite", "nki")),
         "merlin_commit_matches_pin": merlin_commit == a.merlin_commit_pin,
         "merlin_tree_clean": merlin_clean,
         "generate_exit_zero": a.generate_exit_code == 0,
