@@ -109,3 +109,4 @@ them) — so a wheels bundle for the restricted-network path must include wheels
 
 | Date | Neuron SDK | AMI | Venv | Instance | Orchestrator | Upstream | Result | Verified in |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-25 | `neuronx-cc` 2.29.40821.0+49bd17bc | Deep Learning AMI Neuron (Ubuntu 24.04) | vLLM inference venv (`pytorch_inference_vllm_0_32_0_1_4_0`) | `trn2.3xlarge`, 1 node, Capacity Block | EC2 | merlin `305ac2a5529e` | `neuron/generate.py` Quickstart command (832x480 WxH, 1 frame) completed, 70 device transformer calls (`denoise_s` 7.130 = `host_s` 1.465 + `transformer_s` 5.665), image written and not constant, all 10 checks passed | commit `10e7712f` (`tree_clean: true`) |
