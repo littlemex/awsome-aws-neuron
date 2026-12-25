@@ -84,9 +84,10 @@ GET URLs for them:
 With both set, `run.sh` takes neither path through PyPI or the Hugging Face Hub. This path is exercised less than
 the default one above; if `pip install` still reaches out for the build backend, pass `WHEELS_PRESIGNED_URL` with
 `setuptools` and `wheel` wheels included, which is what `run.sh`'s `--no-build-isolation` expects to find.
-`diffusers`' `low_cpu_mem_usage` path pulls in `accelerate` and `psutil` at runtime, not at install time, so a
-wheels bundle that satisfies the `pip install` step can still leave `neuron/generate.py` failing on a missing
-import the first time it actually loads the pipeline — include them in the bundle too.
+`run.sh` also installs `accelerate` and `psutil` explicitly at `ACCELERATE_VERSION`/`PSUTIL_VERSION` — neither is
+a declared dependency of merlin's `cosmos3_nano` extras, but `diffusers`' `low_cpu_mem_usage` path needs both at
+runtime when it loads the pipeline (confirmed on real hardware: `neuron/generate.py` fails on import without
+them) — so a wheels bundle for the restricted-network path must include wheels for both too.
 
 ## Known limits
 

@@ -28,7 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SHIPPED_SCRIPTS = ("run.sh", "write_result.py")
 PACKAGES = ("torch", "torch-neuronx", "libtorch-neuronx-lite", "neuronx-cc", "nki", "diffusers", "transformers",
-            "safetensors", "numpy")
+            "safetensors", "numpy", "accelerate", "psutil")
 EXPECTED_SIZE = (832, 480)  # --width 832 --height 480, as run.sh calls neuron.generate
 WROTE_LINE = re.compile(r"wrote .*\(full request incl\. CPU VAE decode")
 E2E_LINE = re.compile(r"E2E (\{.*\})")

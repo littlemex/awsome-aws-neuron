@@ -11,10 +11,11 @@
 # Environment (all optional; shown values are the defaults):
 #   VENV_PYTHON=/opt/aws_neuronx_venv_pytorch_inference_vllm_0_32_0_1_4_0/bin/python3
 #       The Neuron venv already on the instance -- specifically the vLLM inference venv, not the torch_neuronx
-#       training one (see "Prerequisites" in the README for why). Not modified beyond `pip install -e` of
-#       merlin's own extras; torch, torch_neuronx, numpy and libtorch_neuronx_lite are pinned to their
-#       already-installed versions for that install (see check_stack_unchanged below) so that running this
-#       example does not change a venv that other work on the same instance also uses.
+#       training one (see "Prerequisites" in the README for why). Not modified beyond installing merlin's own
+#       extras plus accelerate/psutil (see ACCELERATE_VERSION/PSUTIL_VERSION below); torch, torch_neuronx,
+#       numpy and libtorch_neuronx_lite are pinned to their already-installed versions for that install, and
+#       re-checked afterwards, so that running this example does not change a venv that other work on the same
+#       instance also uses.
 #   MERLIN_REPO=$HOME/awsome-aws-neuron-merlin-checkout   where merlin is (or will be) checked out
 #   MERLIN_COMMIT=305ac2a5529eae006a82f22d624bbcb1d8c5d7f21668a2aeff9a18eb0427648c
 #       pinned commit of https://github.com/uw-syfi/merlin (Apache-2.0). This is a 64-character ID, not a typo:
@@ -22,12 +23,16 @@
 #       this pin (merlin/serving/cosmos3_nano has not changed since) before trusting an old copy of this file.
 #   MODEL_PATH=$HOME/cosmos3-nano-weights  where the nvidia/Cosmos3-Nano checkpoint is (or will be) placed
 #   MODEL_REVISION=2cb71cf6eccc2a8146b1fe1de958835cdb6266d1   pinned revision of the HF Hub repo
+#   ACCELERATE_VERSION=1.16.0, PSUTIL_VERSION=7.2.2
+#       diffusers' low_cpu_mem_usage path needs both at runtime even though neither is a declared dependency of
+#       merlin's cosmos3_nano extras (confirmed on real hardware: generate.py fails on import without them)
 #   RESULT_DIR=$HOME/awsome-aws-neuron-results
 #   ALLOW_DIRTY=1   run even with uncommitted changes under this example directory; the result then has tree_clean: false
 #
 # Set these two only on an instance with no outbound internet access (see "Restricted networks" in the README);
 # otherwise merlin's extras come from PyPI and the weights from the Hugging Face Hub as usual:
 #   WHEELS_PRESIGNED_URL    a GET URL for a .tar.gz of wheels for merlin's ".[cosmos3_nano,cosmos3_nano_ref]"
+#                           plus accelerate/psutil at the versions above and the PEP 517 build backend
 #   WEIGHTS_PRESIGNED_URL   a GET URL for a plain (not gzipped) .tar of the nvidia/Cosmos3-Nano checkout
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -98,6 +103,11 @@ fi
 git -C "$MERLIN_REPO" cat-file -e "$MERLIN_COMMIT^{commit}" 2>/dev/null || git -C "$MERLIN_REPO" fetch --quiet origin "$MERLIN_COMMIT"
 git -C "$MERLIN_REPO" checkout --quiet --detach "$MERLIN_COMMIT"
 
+# diffusers' low_cpu_mem_usage / keep_in_fp32_modules path (used when it loads the Cosmos3Omni pipeline, even
+# though neuron/generate.py never sets this itself) needs accelerate and psutil at runtime; neither is declared
+# in merlin's pyproject.toml extras, so pip would not otherwise install them (confirmed on real hardware).
+ACCELERATE_VERSION="${ACCELERATE_VERSION:-1.16.0}"
+PSUTIL_VERSION="${PSUTIL_VERSION:-7.2.2}"
 echo "[RUN] installing merlin's cosmos3_nano extras into $VENV_PYTHON, pinned so torch/numpy/libtorch_neuronx_lite do not move"
 if [ -n "${WHEELS_PRESIGNED_URL:-}" ]; then
   rm -rf /tmp/cosmos3_wheels /tmp/cosmos3_wheels.tar.gz
@@ -106,9 +116,12 @@ if [ -n "${WHEELS_PRESIGNED_URL:-}" ]; then
   tar -xzf /tmp/cosmos3_wheels.tar.gz -C /tmp/cosmos3_wheels
   ( cd "$MERLIN_REPO" && "$VENV_PYTHON" -m pip install --no-build-isolation --no-index --find-links=/tmp/cosmos3_wheels \
       -c "$CONSTRAINTS_FILE" -e ".[cosmos3_nano,cosmos3_nano_ref]" )
+  "$VENV_PYTHON" -m pip install --no-index --find-links=/tmp/cosmos3_wheels \
+      "accelerate==$ACCELERATE_VERSION" "psutil==$PSUTIL_VERSION"
   rm -rf /tmp/cosmos3_wheels /tmp/cosmos3_wheels.tar.gz
 else
   ( cd "$MERLIN_REPO" && "$VENV_PYTHON" -m pip install -c "$CONSTRAINTS_FILE" -e ".[cosmos3_nano,cosmos3_nano_ref]" )
+  "$VENV_PYTHON" -m pip install "accelerate==$ACCELERATE_VERSION" "psutil==$PSUTIL_VERSION"
 fi
 rm -f "$CONSTRAINTS_FILE"
 "$VENV_PYTHON" -c "import torch, torch_neuronx, libtorch_neuronx_lite" || {
