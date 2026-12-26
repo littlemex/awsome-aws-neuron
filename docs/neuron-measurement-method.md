@@ -82,6 +82,31 @@ to the specific lesson(s) that rule's evidence lives in.
    caller no matter how good the bandwidth number looks. See
    [`docs/neuron-measurement-method/07-declare-aliasing-before-trusting-bandwidth.yaml`](./neuron-measurement-method/07-declare-aliasing-before-trusting-bandwidth.yaml)
    and lesson [2](./nki-optimization-lessons.md#2-an-undeclared-in-place-write-is-invisible-to-the-caller).
+8. **Localize a host gap by instrumenting the real call boundary.** When
+   wall-clock exceeds device-profiled busy time by a wide margin, do not
+   guess at where it goes: bracket every stage of the call boundary you
+   suspect (input dispatch/broadcast, the per-call dispatch/wait loop, the
+   final device-to-host readback) with timestamps gated by a flag that is a
+   no-op when unset, and sum those stages against the independently-known
+   wall-clock figure. If the instrumented span does not already account for
+   the full figure, say so: the remainder lies outside the instrumented
+   boundary, most likely in the surrounding caller or benchmark-harness
+   code. A partial localization that correctly rules out a file, inside a
+   fixed time budget, is a complete result on its own — it is not an
+   unresolved investigation. This rule, and the evidence behind it, comes
+   from a separate profiling session on a different model stack than rules
+   1–7 above (a multi-layer transformer-style model under tensor-parallel
+   inference on the native `libtorch_neuronx_lite` backend, on the same
+   instance type and Neuron SDK release); it is included here because it
+   extends the same methodology to a host-side question that rules 1–7 do
+   not cover on their own. See
+   [`docs/neuron-measurement-method/08-localize-host-gap-by-instrumenting-call-boundary.yaml`](./neuron-measurement-method/08-localize-host-gap-by-instrumenting-call-boundary.yaml).
+   The same separate session also produced an independent confirmation of
+   rule 1 from a different stack, recorded as an additional evidence item
+   on [`01-full-graph-ab-decides.yaml`](./neuron-measurement-method/01-full-graph-ab-decides.yaml):
+   a Vector-Engine instruction with a 56.5–57.0% active-time share of one
+   layer's execution window, removed by a verified-correct rewrite, produced
+   no speedup on two independent full-graph A/Bs on real hardware.
 
 ## Toward a tool
 

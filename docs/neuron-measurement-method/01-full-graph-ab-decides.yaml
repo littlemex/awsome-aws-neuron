@@ -69,6 +69,12 @@ evidence:
     unit: "percent"
     how_measured: "see docs/nki-lessons/11-static-unroll-cuts-cross-engine-handoffs.yaml"
     ref: "static-unroll-cuts-cross-engine-handoffs"
+  - kind: "measured"
+    value: "a Vector-Engine instruction (an attention-score-mask view/masked_fill/view round trip) measured a 56.5-57.0% active-time share of one layer's execution window across three independent captures; a behavior-preserving rewrite that skips it in the one call pattern where it is provably safe, verified bit-for-bit correct against the original on production-shaped tensors, produced no speedup on two independent full-graph A/Bs run on real hardware (wall-clock -0.0% and +0.16%; device_ms_sum +0.29% and -0.02%, both noise-level)"
+    unit: "percent and ms"
+    how_measured: "device-profile method for the active-time-share and device_ms_sum figures; full-graph production A/B (iters=10, correctness gated against a CPU reference on production-shaped tensors) for the wall-clock and device_ms_sum deltas, run independently twice after an unrelated redeploy-plus-stale-completion-marker bug cast doubt on the first run's code path and had to be ruled out (by checking the patched file's modification time against the run's own start time) before the second run was trusted"
+    ref: "cosmos3-nano-attend-fast-mask-ab"
+    note: "from a separate profiling session on a different model stack (a multi-layer transformer-style model under tensor-parallel inference on the native libtorch_neuronx_lite backend) than this record's other evidence items, on the same instance type and Neuron SDK release. Included here as an independent confirmation of this rule's thesis from a different stack: a large active-time share is not, by itself, evidence that removing the instruction will change wall-clock or device-busy time -- only a full-graph A/B decides that."
 
 related: ["isolated-bench-overstates-kernel-share", "fused-kernel-loses-to-default-lowering", "isolated-bench-not-transferable", "static-unroll-cuts-cross-engine-handoffs"]
 open_questions:
