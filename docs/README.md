@@ -6,6 +6,21 @@ than one example or architecture. It mirrors the role of `docs/` in
 (for example, its [EFA cheatsheet](https://github.com/awslabs/awsome-distributed-ai/blob/main/docs/efa-cheatsheet.md)),
 but scoped to AWS Neuron.
 
+## What this directory does not repeat: NAD
+
+NAD is [Neuron Agentic Development](https://github.com/aws-neuron/neuron-agentic-development)
+([documentation](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/tools/neuron-agentic-development/index.html)),
+the AWS Neuron team's own catalogue of agent skills and agents for Neuron work:
+`neuron-nki-writing`, `neuron-nki-debugging`, `neuron-nki-profiling`,
+`neuron-nki-profile-querying`, `neuron-explorer-profile-schema`, and
+`neuron-nki-docs` (the Trainium architecture and NKI API references), among others.
+
+Every document here records only what NAD does not already cover: lessons
+measured on real hardware, measurement methodology, and the reasons behind
+choices in this repository's examples. Before adding an item, search the NAD
+skills for it; if NAD covers it, even partly, link to the NAD page instead of
+restating it.
+
 Nothing under this directory is final; the list below is a plan, not a
 commitment to a specific name or scope.
 
