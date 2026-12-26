@@ -1,0 +1,57 @@
+id: "prove-the-variant-reaches-the-kernel"
+title: "Before reading an A/B of two kernel variants, prove the variant reaches the compiled kernel with a deliberately wrong one"
+
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 1
+
+versions:
+  neuron_sdk: "2.34.1 (Deep Learning AMI Neuron, Ubuntu 24.04, 20261221)"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite 2.13.0.1.0.5225+284c23a0"
+  vllm_neuron: "0.32.0.1.4.0 (the venv the kernel ran in; vLLM itself not used)"
+  os_ami: "Deep Learning AMI Neuron (Ubuntu 24.04) SDK 2.34.1 20261221"
+
+date_measured: "2026-12-26"
+
+statement: >
+  When two variants of a kernel are selected by a flag (a keyword argument,
+  a module constant, an environment variable), run one extra variant that
+  is wrong on purpose -- for example a different activation function --
+  and check that its output differs from the baseline before reading any
+  timing. "Bitwise equal and the same speed" is exactly what a variant that
+  never reached the kernel looks like, so it cannot be told apart from a
+  real, exact, zero-gain change without this control.
+
+rationale: >
+  In an A/B of merlin's moe_ep_prefill (relu^2 squared on ScalarE instead
+  of VectorE), three variants selected by a new keyword argument `sq` came
+  out bitwise equal with times within 0.3% of each other. The same happened
+  when the flag was a module constant read from an environment variable,
+  and when every variant had its own process and compile cache. A variant
+  that replaced the square by relu (wrong on purpose) was also bitwise
+  equal, which proved the flag never changed the kernel: the kernel body
+  already assigned `sq` to a DMA engine further down, and the nested
+  function that held the branch read that later value. After renaming the
+  flag, the wrong variant changed 4,848,953 output elements and the real
+  variant measured -3.8 to -4.3% while staying bitwise equal. Comparing the
+  compiled artifacts is not a substitute: the kernel's cache file name was
+  the same for every variant, and its bytes differ whenever the source text
+  changes, even when the instructions do not.
+
+evidence:
+  - kind: "measured"
+    value: "deliberately wrong variant: 0 differing elements before the rename, 4,848,953 after; real variant -3.8 to -4.3% on the served E4M1 path after the rename"
+    unit: "elements of the bf16 output planes; percent of the kernel's wall-clock time"
+    how_measured: "micro-benchmarks/merlin-ergo-moe-prefill (one process per variant and round, each with its own compile cache, 30 timed calls per configuration, outputs compared as int16 bits)"
+    ref: "micro-benchmarks/merlin-ergo-moe-prefill/README.md"
+
+related: ["report-device-and-wallclock-separately", "full-graph-ab-decides"]
+open_questions:
+  - "The benchmark's head_changes_the_kernel_file check only shows that the source changed; a built-in wrong-variant control would need a hook in the kernel under test, which this repository does not carry."

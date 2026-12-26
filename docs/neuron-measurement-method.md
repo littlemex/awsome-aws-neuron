@@ -82,6 +82,12 @@ to the specific lesson(s) that rule's evidence lives in.
    caller no matter how good the bandwidth number looks. See
    [`docs/neuron-measurement-method/07-declare-aliasing-before-trusting-bandwidth.yaml`](./neuron-measurement-method/07-declare-aliasing-before-trusting-bandwidth.yaml)
    and lesson [2](./nki-optimization-lessons.md#2-an-undeclared-in-place-write-is-invisible-to-the-caller).
+8. **Prove the variant reaches the kernel.** Before reading an A/B of two
+   kernel variants selected by a flag, run one variant that is wrong on
+   purpose and check that its output differs from the baseline: a variant
+   that never reached the compiled kernel is bitwise equal and just as
+   fast, which looks exactly like an exact change that gained nothing. See
+   [`docs/neuron-measurement-method/08-prove-the-variant-reaches-the-kernel.yaml`](./neuron-measurement-method/08-prove-the-variant-reaches-the-kernel.yaml).
 
 ## Toward a tool
 
