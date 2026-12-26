@@ -65,3 +65,4 @@ Besides the fields every example writes (see [examples/common](../../examples/co
 
 | Date | Neuron SDK | Image | Instance | Orchestrator | Upstream | Result | Verified in |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-26 | 2.33 (`neuronx-cc` 2.28.7631.0+8f7b0cf5) | `pytorch-inference-vllm-neuronx@sha256:b9a9015b…` (merlin's Ergo base image) | `trn2.3xlarge`, 1 node, Spot | EKS | merlin `305ac2a5529e` (base) vs `927f60f78621` (head) | 18 configurations (`CASES` with `256:real,64:real` added), head bitwise equal to base in all, served E4M1 `pipe` path -1.8 to -3.1%, all checks passed | commit `dffae92a` (`tree_clean: true`) |
