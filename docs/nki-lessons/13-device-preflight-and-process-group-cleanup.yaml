@@ -1,0 +1,75 @@
+id: "device-preflight-and-process-group-cleanup"
+title: "Stale device-holding processes make the next device-touching task fail at init; preflight and process-group cleanup fix it"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+symptom: >
+  A device-touching task failed partway through a long capacity-block
+  session, with an error that had nothing to do with the kernel code under
+  test: a port-bind collision on the fixed default port used by the task's
+  own profiling server (profile_cosmos3_nano.py --port), caused by another
+  job that was still running concurrently on the same host.
+
+root_cause: >
+  The generic JSON-driven task runner (task_runner.sh) had no mechanism to
+  check, before starting a step that touches the Neuron device or a fixed
+  network port, whether the device's cores or that port were already held
+  by another process -- crashed, leftover, or simply still running from an
+  earlier step. Nothing failed until the colliding step itself tried to
+  bind, by which point a full SSM round trip had already been spent.
+
+detection: >
+  A device-touching step fails with a port-bind or device/engine-init-style
+  error that has nothing to do with the kernel code itself, on a host that
+  has run multiple jobs across a session (especially after a crashed or
+  killed earlier run). Check which PIDs currently hold the Neuron cores
+  (neuron-ls -j on this stack) before assuming the kernel or the test
+  harness is at fault.
+
+fix_or_workaround: >
+  Add two permanent mechanisms to the task runner, both verified on real
+  hardware. (1) A device preflight: a new top-level task-JSON field
+  (device_check: true) that, before running any step, enumerates the PIDs
+  currently holding the Neuron cores (neuron-ls -j) and fails immediately,
+  reporting those PIDs by name, if any are found -- deliberately with no
+  pattern-matching auto-kill; deciding which process to keep or stop is
+  left to a human. (2) Process-group isolation: each step's actual command
+  runs in its own new process group (setsid), with a trap installed so
+  that if the orchestrating script itself is interrupted or force-killed,
+  only that one step's process group is collapsed -- not other, unrelated
+  work still running on the same host. Both branches of the preflight were
+  exercised on real hardware: cores free (the check passes through
+  transparently) and cores deliberately held (by running nccom-test, which
+  the check correctly detected and refused, reporting the holding PID).
+
+evidence:
+  - kind: "measured"
+    value: "task failure caused by a port 29621 collision with a concurrently running job's own default profiling-server port"
+    unit: "root-cause description"
+    how_measured: "direct investigation of a real task failure during this session"
+    ref: "task103"
+  - kind: "measured"
+    value: "both preflight branches confirmed on real hardware: cores free -> check passes through; cores held via a running nccom-test -> check detects and refuses, reporting the holding PID"
+    unit: "pass/fail behavior"
+    how_measured: "manual exercise of both branches of the new device_check mechanism added to task_runner.sh, followed by re-running the originally-failed tasks with device_check: true added"
+    ref: "task103, task104 (re-run successfully after the fix)"
+
+related: []
+open_questions:
+  - "Whether a similar preflight is needed for other shared, host-scoped resources beyond Neuron device cores and this one fixed port (e.g. other fixed ports a task's own tooling might default to) was not surveyed."

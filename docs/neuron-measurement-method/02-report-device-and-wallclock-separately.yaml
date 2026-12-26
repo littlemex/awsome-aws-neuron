@@ -1,0 +1,61 @@
+id: "report-device-and-wallclock-separately"
+title: "Report wall-clock and device-time sum separately, with the execution count (equal across A and B) and the host gap"
+
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+statement: >
+  For every production A/B, report four numbers side by side rather than
+  collapsing them into one: the wall-clock figure, the device-time sum,
+  the device-execution-instruction count (which must come out equal
+  between the baseline and candidate run -- a difference here means extra
+  work was inserted at the graph boundary, not inside an existing kernel),
+  and the host-side gap (wall-clock minus device time). Do not report only
+  the wall-clock number, and do not assume the device-time percentage and
+  the wall-clock percentage will match just because they are derived from
+  the same run.
+
+rationale: >
+  In this session, a device-execution-trace diff with an identical
+  exec count (180=180, then 360=360) and an essentially flat host-side gap
+  (OFF vs ON) across a kernel regression found no sign of extra work at the
+  compiled-graph/kernel boundary -- that is a real, useful finding, and it
+  requires exactly these two numbers (exec count and host gap) to make. But
+  the device-time-only percentage increase (+32.06%/+31.95%) did not match
+  the combined device-plus-host-gap percentage increase (+23.8%), which in
+  turn did not match the separately-measured wall-clock regression
+  (+30.8% to +31.7%). Reporting only one of these numbers would have hidden
+  a real, still-unreconciled discrepancy between two slightly different
+  ways of measuring "how much slower."
+
+evidence:
+  - kind: "measured"
+    value: "device-execution-instruction count 180=180 (5 iters), 360=360 (10 iters); host-gap increment +3.3%/+108.0ms (5 iters), noise-level (10 iters); device-time-only increase +32.06%/+31.95%; device+host-gap combined increase +23.8% (5 iters, 11,301.05ms -> 13,996.05ms); separately-measured wall-clock regression +30.8% to +31.7%"
+    unit: "counts, ms, and percent"
+    how_measured: "device-profile method; see docs/nki-lessons/09-profile-opcodes-semaphore-share.yaml for detail"
+    ref: "profile-opcodes-semaphore-share"
+  - kind: "measured"
+    value: "device-execution-instruction count 180=180 and 360=360 unchanged across every production A/B run in lesson static-unroll-cuts-cross-engine-handoffs, with host-gap differences consistently negligible against the device-side deltas"
+    unit: "counts and ms"
+    how_measured: "device-profile method; see docs/nki-lessons/11-static-unroll-cuts-cross-engine-handoffs.yaml for detail"
+    ref: "static-unroll-cuts-cross-engine-handoffs"
+
+related: ["profile-opcodes-semaphore-share", "static-unroll-cuts-cross-engine-handoffs", "reconcile-parts-against-whole"]
+open_questions:
+  - "A harness could automate the exec-count-equality check as a hard assertion (fail the A/B outright if exec counts differ) rather than a manually-read number; this was not built as a tool in this session."

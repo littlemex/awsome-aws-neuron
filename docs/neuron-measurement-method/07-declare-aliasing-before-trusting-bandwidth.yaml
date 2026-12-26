@@ -1,0 +1,56 @@
+id: "declare-aliasing-before-trusting-bandwidth"
+title: "An undeclared output or mutation is invisible to the caller -- declare aliasing before trusting a bandwidth number"
+
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+
+date_measured: "2026-12-25/2026-12-26"
+
+statement: >
+  Before trusting any measured bandwidth or latency number for a kernel
+  that writes into a caller-owned buffer, confirm the write is actually
+  visible to the caller through a path the real caller will use: pre-poison
+  the destination with a sentinel value (`NaN`), run the kernel, and read
+  the buffer back. If the default calling convention does not declare the
+  output as an alias of the input, the mutation may be invisible to the
+  caller regardless of how fast the kernel measured.
+
+rationale: >
+  In this session, a family of kernels wrote into a caller-passed buffer
+  without declaring the output as an alias of that input, and measured
+  bandwidths for that pattern up to ~97 GB/s in the best case seen. When
+  the same pattern was wired into a real production kernel and probed from
+  the outside with a pre-poisoned buffer, the destination stayed `NaN` on
+  every read path that actually executed -- the write was never shown to
+  be visible to the caller. The default calling convention on the tested
+  stack (`wrap_nki`/`NKIHOPCaller.__call__`) hardcodes an empty alias set,
+  and the compiler's own mutation analysis logs it as `Mutated inputs: []`
+  -- there is no contract for the caller to observe the write at all unless
+  `nki_kernel_wrapper` is called directly with a non-empty
+  `operand_output_aliases` and the kernel returns the same input object by
+  identity.
+
+evidence:
+  - kind: "measured"
+    value: "destination buffer pre-poisoned with NaN stayed NaN on both read paths that actually executed (the call's own return value, and a separate later eager .cpu() read); up to ~97 GB/s retracted as never having observed the write"
+    unit: "GB/s and correctness"
+    how_measured: "full-readback method (retracted as unverified -- the write was never shown visible); see docs/nki-lessons/02-undeclared-alias-invisible-write.yaml for detail"
+    ref: "undeclared-alias-invisible-write"
+
+related: ["undeclared-alias-invisible-write", "no-eager-dispatch-for-nki-kernels"]
+open_questions:
+  - "A harness could make the NaN-poison-and-readback check a mandatory precondition before any bandwidth number for a mutating kernel is accepted into a report, rather than a manual step; this was not built as a tool in this session."

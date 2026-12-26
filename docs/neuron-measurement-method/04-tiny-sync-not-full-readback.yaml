@@ -1,0 +1,60 @@
+id: "tiny-sync-not-full-readback"
+title: "Sync cost: a full .cpu() readback of a large tensor can dominate the timing -- use a tiny-sync timing method"
+
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+
+date_measured: "2026-12-25/2026-12-26"
+
+statement: >
+  When timing a device-side operation from the host, force device
+  completion with the smallest possible readback (a `[1,1]`-element slice,
+  `.cpu()`), never a full-buffer readback. Name the sync method explicitly
+  in every reported number: `tiny-readback`, `full-readback`, or
+  `device-profile`. Treat any number whose sync method is unstated as
+  unusable until it is stated.
+
+rationale: >
+  A full-buffer `.cpu()` readback used to force device completion in a
+  timing loop cost roughly 18ms by itself in this session, independent of
+  what the kernel being timed actually did -- large enough that it was
+  mistaken for a real DMA write-bandwidth wall for most of a session,
+  appearing stable across chunk size, indexing, and DMA engine choice
+  specifically because it was mostly measuring the readback, not the
+  kernel. A tiny `[1,1]`-element readback that still forces device
+  completion cost only a fraction of a millisecond to a few milliseconds
+  depending on preceding device work, isolating the kernel's own time from
+  the harness's own readback tax. Every standalone kernel-timing number
+  produced for the rest of this session used the tiny-sync method once this
+  was discovered, and every earlier full-readback number for the same
+  kernels was explicitly retracted as not comparable.
+
+evidence:
+  - kind: "measured"
+    value: "~18ms full-buffer readback cost vs ~0.25-5ms tiny ([1,1]) readback cost, same device work preceding both"
+    unit: "ms"
+    how_measured: "full-readback and tiny-readback methods, directly compared; see docs/nki-lessons/01-readback-sync-bandwidth-illusion.yaml for detail"
+    ref: "readback-sync-bandwidth-illusion"
+  - kind: "measured"
+    value: "default MLP: 5.35-5.37ms; Kernel B token-split: 12.48-12.61ms; norm-fused: 12.94-13.06ms -- all retracting earlier full-readback numbers (26.084ms, 33.2-35.2ms) for the same kernels as not comparable"
+    unit: "ms, tiny-sync warm median"
+    how_measured: "tiny-readback method; see docs/nki-lessons/09-profile-opcodes-semaphore-share.yaml for detail"
+    ref: "profile-opcodes-semaphore-share"
+
+related: ["readback-sync-bandwidth-illusion", "profile-opcodes-semaphore-share"]
+open_questions:
+  - "A harness could enforce this rule structurally (a timing helper that only exposes a tiny-readback sync primitive, with a full-buffer readback requiring an explicit, separately-logged opt-in) rather than relying on each measurement's author to remember it; this was not built as a tool in this session."

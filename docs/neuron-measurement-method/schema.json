@@ -1,0 +1,114 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/littlemex/awsome-aws-neuron/docs/neuron-measurement-method/schema.json",
+  "title": "Neuron measurement-method rule record",
+  "description": "One machine-readable record for one rule in the Neuron real-hardware measurement methodology (docs/neuron-measurement-method.md). Unlike a lesson record (docs/nki-lessons/schema.json), a rule record is prescriptive: it states a practice to follow (`statement`) and why (`rationale`, backed by `evidence`), rather than a symptom/root-cause/fix narrative for a single pitfall. A rule with 'unknown' in tested_on/versions is still valid (it says so honestly), but a rule that omits these fields is not.",
+  "type": "object",
+  "required": [
+    "id",
+    "title",
+    "status",
+    "tested_on",
+    "versions",
+    "date_measured",
+    "statement",
+    "rationale",
+    "evidence",
+    "related",
+    "open_questions"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Stable slug, lowercase, hyphen-separated, matching the YAML filename without extension.",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "title": {
+      "type": "string",
+      "description": "One-line human-readable title."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["confirmed", "suspected", "withdrawn"],
+      "description": "confirmed: this rule's rationale is backed by real-hardware evidence collected in this repository. suspected: plausible but not yet backed by a concrete instance here. withdrawn: an earlier version of this rule was disproved; keep the record and explain why in open_questions."
+    },
+    "tested_on": {
+      "type": "object",
+      "description": "The hardware configuration the evidence behind this rule was observed on. Use the literal string 'unknown' for any field not present in the sources, and 'n/a' only when the field genuinely does not apply. Never guess a value.",
+      "required": ["instance_type", "neuron_core_gen", "lnc", "tp_degree"],
+      "additionalProperties": false,
+      "properties": {
+        "instance_type": { "type": "string" },
+        "neuron_core_gen": { "type": "string" },
+        "lnc": { "type": ["integer", "string"] },
+        "tp_degree": { "type": ["integer", "string"] }
+      }
+    },
+    "versions": {
+      "type": "object",
+      "description": "Software versions in effect when the evidence behind this rule was measured. Use 'unknown' for any value not present in the sources.",
+      "required": ["neuron_sdk", "neuronx_cc", "nki", "torch", "torch_neuronx_or_libtorch_neuronx_lite", "vllm_neuron", "os_ami"],
+      "additionalProperties": true,
+      "properties": {
+        "neuron_sdk": { "type": "string" },
+        "neuronx_cc": { "type": "string" },
+        "nki": { "type": "string" },
+        "torch": { "type": "string" },
+        "torch_neuronx_or_libtorch_neuronx_lite": { "type": "string" },
+        "vllm_neuron": { "type": "string" },
+        "os_ami": { "type": "string" }
+      }
+    },
+    "date_measured": {
+      "type": "string",
+      "description": "ISO date or date range (YYYY-MM-DD or YYYY-MM-DD/YYYY-MM-DD) the underlying evidence was taken, in the timezone the source used (JST in this record set)."
+    },
+    "statement": {
+      "type": "string",
+      "description": "The rule itself: what to do, stated as a concrete, checkable practice."
+    },
+    "rationale": {
+      "type": "string",
+      "description": "Why this rule holds -- the failure it prevents, backed by this record's own evidence."
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Every number or claim this rule's rationale relies on, each traceable to how it was produced. May reference the same evidence a docs/nki-lessons/ record already carries (ref back to that lesson's id) rather than duplicating the raw number.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "value", "unit", "how_measured", "ref"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["measured", "quoted"],
+            "description": "measured: observed on real hardware in this record set's own sessions. quoted: a vendor specification or external document."
+          },
+          "value": { "type": "string" },
+          "unit": { "type": "string" },
+          "how_measured": {
+            "type": "string",
+            "description": "The method, including the sync method for any timing number (must say 'tiny-readback' or 'full-readback', or 'device-profile' for a profiler-reported number, or 'quoted-spec' for a vendor number, or explicitly disclose that the sync method is not stated/not reconciled)."
+          },
+          "ref": {
+            "type": "string",
+            "description": "An opaque pointer to where this came from (a task/kernel name, a file, a command id, or a docs/nki-lessons/ id). No account IDs, instance IDs, IPs, or other environment-specific identifiers."
+          },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "related": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "ids of docs/nki-lessons/ records or other docs/neuron-measurement-method/ records this one references. May be empty."
+    },
+    "open_questions": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "What is still unresolved about this rule, or how it could be automated. May be empty."
+    }
+  }
+}

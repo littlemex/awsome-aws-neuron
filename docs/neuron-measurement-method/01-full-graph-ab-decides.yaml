@@ -1,0 +1,75 @@
+id: "full-graph-ab-decides"
+title: "Decide only with a full-graph A/B (iters>=10, correctness gated, one flag changed, compared against the no-custom-kernel default)"
+
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+statement: >
+  Decide whether a kernel-level change ships or is abandoned with exactly
+  one measurement: a full-graph A/B at iters>=10, with correctness checked
+  and passed before any timing number from that run is trusted, with every
+  configuration variable held identical except the one flag under test, and
+  with the comparison baseline being the default path with no custom kernel
+  for that stage at all -- not a previous version of your own kernel. An
+  isolated kernel-level or single-call micro-benchmark number is a
+  hypothesis about direction, never the decision itself.
+
+rationale: >
+  In this session, isolated benchmarks were wrong about production share
+  and production gain in both directions: an isolated attention call
+  implied a 74% layer share that an independent whole-graph budget check
+  later showed was arithmetically impossible, and a separately-fused
+  attention+MLP kernel's isolated call time showed no sign of trouble that
+  the full graph then revealed as a real +19.68% device-time regression.
+  Conversely, when a lever (explicit double buffering) was deliberately
+  re-checked against the full graph specifically because an earlier
+  instruction required it, rather than trusted on its isolated null result
+  alone, the full-graph result happened to agree -- but that agreement was
+  itself only established by actually running the full-graph A/B, not
+  assumed from the isolated result. Comparing against your own previous
+  kernel rather than the no-custom-kernel default is a separate trap: an
+  improvement's percentage can look larger or smaller than it really is
+  relative to the actual production alternative (using no custom kernel at
+  all) if the baseline chosen is some other configuration.
+
+evidence:
+  - kind: "measured"
+    value: "74.0% (isolated-derived attention layer share) vs. an independently-measured 44.2ms/layer budget that the isolated figure alone (when applied to the default, non-NKI, attention path at ~82.9ms) already exceeds"
+    unit: "percent and ms, parts-vs-whole contradiction"
+    how_measured: "tiny-readback method; see docs/nki-lessons/10-isolated-bench-overstates-kernel-share.yaml for detail"
+    ref: "isolated-bench-overstates-kernel-share"
+  - kind: "measured"
+    value: "isolated call time 8.34-8.46ms/call showed no sign of regression; full-graph A/B found wall-clock +13.14% and device_ms_sum +19.68% regression"
+    unit: "ms and percent"
+    how_measured: "device-profile method; see docs/nki-lessons/12-fused-kernel-loses-to-default-lowering.yaml for detail"
+    ref: "fused-kernel-loses-to-default-lowering"
+  - kind: "measured"
+    value: "device_ms_sum -0.16%, wall-clock +0.82% (double buffering, confirmed null on the full graph after being null in isolation)"
+    unit: "percent"
+    how_measured: "see docs/nki-lessons/10-isolated-bench-overstates-kernel-share.yaml"
+    ref: "isolated-bench-overstates-kernel-share"
+  - kind: "measured"
+    value: "iters=5 vs iters=10 reproducibility checks agreed within noise on every production A/B run in this session (e.g. -11.08% at iters=5 vs -11.16% at iters=10 for one variant; -10.25% vs -10.24% for another)"
+    unit: "percent"
+    how_measured: "see docs/nki-lessons/11-static-unroll-cuts-cross-engine-handoffs.yaml"
+    ref: "static-unroll-cuts-cross-engine-handoffs"
+
+related: ["isolated-bench-overstates-kernel-share", "fused-kernel-loses-to-default-lowering", "isolated-bench-not-transferable", "static-unroll-cuts-cross-engine-handoffs"]
+open_questions:
+  - "A harness could automate this rule directly: given a flag name and a baseline/candidate pair, run the production A/B at a fixed iters>=10 with a correctness gate as a precondition and refuse to report a timing delta if the gate fails. This was not built as a tool in this session."

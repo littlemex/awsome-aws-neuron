@@ -1,0 +1,98 @@
+id: "fused-kernel-loses-to-default-lowering"
+title: "A correct, fully-fused NKI kernel can still be slower than the compiler's own default lowering"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+symptom: >
+  After exhausting every other identified lever for the fused-MLP
+  regression (tile width, cross-engine-handoff reduction via static
+  unrolling, explicit double buffering -- lesson
+  static-unroll-cuts-cross-engine-handoffs and
+  isolated-bench-overstates-kernel-share), the one remaining idea was a
+  deeper fusion: merge attention, its output projection, both all-reduce
+  collectives, both residual adds, and the MLP into a single NKI trace per
+  layer, removing the host-visible boundary between attention and MLP
+  entirely. The new kernel compiled, traced correctly at production shape,
+  and passed a real 4-rank correctness check against a CPU reference.
+
+root_cause: >
+  A hand-fused, multi-stage kernel being numerically correct does not make
+  it faster than the compiler's own default lowering of the same stages as
+  separate, unfused operations. The new kernel
+  (gen_attn_mlp_fused_kernel: attention + o_proj + AR1 + residual1 + MLP +
+  AR2 + residual2 in one @nki.jit, with the two-program split axis changed
+  from KV-parallel to query-tile-parallel specifically to remove an
+  inter-program barrier) was correct (cos=1.000040, rel_l2=0.006781) and its
+  isolated, warm, post-compile call time (8.34-8.46ms/call) showed no sign
+  of a problem. But the only decision that matters -- a full production
+  36-layer A/B against the day's default path with no custom attention or
+  MLP kernel at all, not against a previous, separately-fused kernel --
+  found it clearly slower on both axes: wall-clock median 2428.037ms ->
+  2747.047ms (+13.14%), device_ms_sum 16141.381ms -> 19317.813ms (+19.68%).
+  Unlike the fused-MLP-only regression (lesson
+  profile-opcodes-semaphore-share), no opcode-level profile of this
+  specific fused kernel was captured in this session, so the internal
+  cause of the slowdown (lost compiler-level scheduling freedom once the
+  stages are fused into one hand-written trace, a specific inefficiency in
+  how the fused kernel itself orchestrates its own cross-engine handoffs,
+  or something else) was not further isolated.
+
+detection: >
+  Passing a correctness gate (a real multi-rank launch compared against a
+  CPU reference) is necessary but not sufficient evidence that a fused
+  kernel is production-ready. An isolated, warm, post-compile call time
+  showing no sign of trouble is also not sufficient -- it is exactly the
+  kind of number lesson isolated-bench-overstates-kernel-share found could
+  miss a real regression entirely. The only decision that counts is a full
+  production A/B (iters>=10) against the default path with no custom
+  kernel for either stage.
+
+fix_or_workaround: >
+  Do not ship a hand-fused kernel on correctness alone, and do not treat an
+  isolated post-compile call time as evidence of a performance win or the
+  absence of a regression. Run the full production A/B against the
+  no-custom-kernel default before deciding. When it loses, the documented
+  and defensible fallback is simply not using any custom kernel for that
+  stage -- which is what this session's production recommendation ended
+  up being, after all four identified levers (tile width, cross-engine
+  handoff reduction, double buffering, and this full attention+MLP fusion)
+  were each tried against the full production graph and none beat the
+  no-custom-kernel default.
+
+evidence:
+  - kind: "measured"
+    value: "cos=1.000040, rel_l2=0.006781"
+    unit: "cosine similarity / relative L2, vs CPU reference"
+    how_measured: "real 4-rank launch correctness check (verify_gen_attn_mlp_fused.py) of the new fused kernel at production shape"
+    ref: "task102"
+  - kind: "measured"
+    value: "8.34-8.46ms per call"
+    unit: "ms, warm post-compile standalone call time"
+    how_measured: "isolated standalone timing of the fused kernel, explicitly noted in the source as direction-only; sync method is not stated for this specific figure"
+    ref: "task102"
+  - kind: "measured"
+    value: "wall-clock median 2428.037ms -> 2747.047ms (+13.14% worse); device_ms_sum 16141.381ms -> 19317.813ms (+19.68% worse)"
+    unit: "ms and percent, production 36-layer A/B, iters=10"
+    how_measured: "device-profile method, profile_cosmos3_nano.py-style production A/B, COSMOS3_NANO_GEN_MEGAKERNEL_ATTN_MLP_FUSED=0 vs =1, baseline = the day's default production path with no custom attention or MLP kernel enabled at all"
+    ref: "task104"
+
+related: ["isolated-bench-overstates-kernel-share", "profile-opcodes-semaphore-share", "static-unroll-cuts-cross-engine-handoffs"]
+open_questions:
+  - "Why the fused attention+MLP kernel is slower than the default lowering was not isolated with an opcode-level profile in this session, unlike the separate fused-MLP-only regression."
+  - "Whether a partial fusion (e.g. only the collective plus its adjacent residual add, rather than the entire attention-through-MLP span) would behave differently was not tried."

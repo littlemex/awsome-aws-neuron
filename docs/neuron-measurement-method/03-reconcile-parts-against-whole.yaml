@@ -1,0 +1,62 @@
+id: "reconcile-parts-against-whole"
+title: "Reconcile an isolated per-op share against the full-graph total; if it does not add up, the isolated number is wrong for share"
+
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+statement: >
+  Before reporting an isolated kernel's measured time as its share of a
+  larger, independently-known total (a per-layer budget, a full-model
+  budget), check that the arithmetic is even possible: multiply the
+  isolated per-call number by its real call count and compare it against
+  the independently-measured total for that same scope. If the isolated
+  number, scaled this way, already exceeds the total it is supposed to be
+  a fraction of, the isolated number is the one that is wrong -- not the
+  total, and not the other components' share.
+
+rationale: >
+  An isolated single-call timing of the production-default (non-NKI)
+  attention path came out to ~82.9ms, standalone, at production shape. The
+  same investigation already had an independent, real-graph-derived budget
+  of 44.2ms per layer (measured by slicing the real 36-layer graph at layer
+  boundaries, not from an isolated call). An 82.9ms single-stage number
+  cannot fit inside a 44.2ms/layer total; the contradiction is
+  arithmetically immediate once the two numbers are placed side by side.
+  This same check applied to the NKI-attention isolated figure (~32.7ms)
+  and its derived "74% of 44.2ms/layer" claim, leading to retracting both
+  numbers as isolated-benchmark artifacts rather than real production
+  shares. The lesson generalizes: any isolated per-op number offered as a
+  share of a larger total should be checked against that total before it
+  is trusted, not after.
+
+evidence:
+  - kind: "measured"
+    value: "82.9ms (isolated, default attention path) vs. 44.2ms/layer (independently-measured, real-graph budget) -- the isolated number alone exceeds the whole it is claimed to be part of"
+    unit: "ms"
+    how_measured: "tiny-readback method; see docs/nki-lessons/10-isolated-bench-overstates-kernel-share.yaml for detail"
+    ref: "isolated-bench-overstates-kernel-share"
+  - kind: "measured"
+    value: "device-time-only regression +32.06%/+31.95% vs. device+host-gap combined regression +23.8%, a mismatch that remained unreconciled rather than being forced to agree"
+    unit: "percent"
+    how_measured: "see docs/nki-lessons/09-profile-opcodes-semaphore-share.yaml"
+    ref: "profile-opcodes-semaphore-share"
+
+related: ["isolated-bench-overstates-kernel-share", "profile-opcodes-semaphore-share", "report-device-and-wallclock-separately"]
+open_questions:
+  - "A harness could run this reconciliation check automatically whenever an isolated per-op number and an independent whole-graph budget for the same scope are both available, and refuse to report a derived 'share' figure until it passes; this was not built as a tool in this session."

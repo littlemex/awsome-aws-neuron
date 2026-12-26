@@ -1,0 +1,54 @@
+id: "device-preflight-and-process-group-cleanup"
+title: "Preflight the device for holding PIDs before a device-touching step, and clean up only your own process group"
+
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "unknown"
+  torch: "unknown"
+  torch_neuronx_or_libtorch_neuronx_lite: "unknown"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+statement: >
+  Before running any task step that touches the Neuron device or a fixed
+  network port, check whether the device's cores (or that port) are
+  already held by another process, and fail immediately, by name (the
+  holding PID), if so -- never auto-kill by pattern match; leave that
+  decision to a human. Isolate each step's own command into its own
+  process group so that if the orchestrating runner itself is interrupted,
+  only that step's own process group is cleaned up, not other, unrelated
+  work still running on the same host.
+
+rationale: >
+  A long-running reserved-capacity session accumulates concurrent, crashed,
+  or leftover processes. In this session, a device-touching task failed on
+  a port collision caused by another job still holding resources from an
+  earlier, unrelated run -- a failure that cost a full remote round trip
+  before it was even visible, and had nothing to do with the kernel code
+  under test. Both halves of the fix (a preflight check, and
+  process-group-scoped cleanup) were verified on real hardware: the
+  preflight correctly passed through when the device was free, and
+  correctly detected and refused (reporting the holding PID) when the
+  device was deliberately held by a separate collective-communication test.
+
+evidence:
+  - kind: "measured"
+    value: "task failure caused by a port 29621 collision with a concurrently running job's own default profiling-server port; both preflight branches (free / held) confirmed on real hardware after the fix"
+    unit: "pass/fail behavior"
+    how_measured: "see docs/nki-lessons/13-device-preflight-and-process-group-cleanup.yaml"
+    ref: "device-preflight-and-process-group-cleanup"
+
+related: ["device-preflight-and-process-group-cleanup"]
+open_questions:
+  - "Whether a similar preflight is needed for other shared, host-scoped resources beyond Neuron device cores and this one fixed port was not surveyed -- see the lesson record's own open question."

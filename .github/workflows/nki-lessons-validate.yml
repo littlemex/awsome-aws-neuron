@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "docs/nki-lessons/**"
+      - "docs/neuron-measurement-method/**"
 
 permissions:
   contents: read
@@ -30,3 +31,6 @@ jobs:
 
       - name: Validate docs/nki-lessons records
         run: python3 docs/nki-lessons/validate.py
+
+      - name: Validate docs/neuron-measurement-method records
+        run: python3 docs/neuron-measurement-method/validate.py

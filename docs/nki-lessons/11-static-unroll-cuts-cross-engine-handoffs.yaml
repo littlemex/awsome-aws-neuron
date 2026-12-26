@@ -1,0 +1,143 @@
+id: "static-unroll-cuts-cross-engine-handoffs"
+title: "Static Python-level unrolling, instead of nl.fori_loop, cuts cross-engine handoffs for a large, fixed-trip-count loop"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+symptom: >
+  The fused MLP kernel (lesson profile-opcodes-semaphore-share) was confirmed
+  to spend a large share of its instruction-time budget on cross-engine
+  EVENT_SEMAPHORE synchronization rather than on matmul/load-weights work,
+  with no lever yet found that reduced it. The kernel's own linear() helper
+  (copied from an already-tuned reference implementation, flux3_kernel.py)
+  takes a static argument, always left at its default False, that had never
+  been benchmarked.
+
+root_cause: >
+  linear()'s own token-tile and output-block loops go through a shared
+  helper, tloop(n, body): if n==1 it calls body(0) directly; if n>1 it uses
+  nl.fori_loop (a dynamic loop), paying one round of cross-engine
+  synchronization per iteration. The reference implementation this was
+  copied from almost never pays this cost, because its own call sites happen
+  to pass a small n (it processes one small per-call token range at a time,
+  interleaved with attention in the same trace). This kernel's own call site
+  is different: it processes all ~37 token tiles in one call, so static=False
+  means ~37 dynamic-loop iterations per linear() call, each paying its own
+  synchronization overhead. Setting static=True replaces the nl.fori_loop
+  with a trace-time Python for loop -- full unrolling -- removing that
+  per-iteration synchronization entirely in exchange for a larger compiled
+  trace.
+
+  This only pays off when the loop's trip count is both known at trace time
+  and large enough that the per-iteration dynamic-loop synchronization cost
+  dominates; a loop whose call sites already pass a small, fixed n (like the
+  reference implementation's own usage) has little or nothing to gain,
+  because it was barely paying the dynamic-loop tax to begin with.
+
+  Measured cost: the compiled NEFF for the token-split static=True variant
+  was 1,922,353 bytes (production shape, total_exec_time=5.7405ms, matching
+  the tiny-sync wall-clock figure). A later opcode-level comparison between
+  this kernel and a further double-buffered variant built on top of it found
+  51,376 MATMUL instructions and 51,376 LDWEIGHTS instructions in both NEFFs
+  -- this session did not separately capture the equivalent instruction
+  count or NEFF size for the original, non-static (nl.fori_loop) version of
+  this same production-shape kernel, so a direct byte-for-byte or
+  instruction-count comparison of static vs. non-static was not made; only
+  that full unrolling requires the trip count to be fixed and known at trace
+  time, and that unrolling a loop with an unknown or much larger trip count
+  than ~37 was not tried. The other real cost paid every time a new static
+  variant was introduced was a correctness re-check on a small CPU-reference
+  shape before trusting any timing number from it, because full unrolling
+  changes the trace size and risks the unrolled Python loop's indexing
+  silently diverging from the dynamic loop's.
+
+detection: >
+  Profile a kernel's opcode mix (lesson profile-opcodes-semaphore-share) and
+  look for a high cross-engine-synchronization-primitive share. Then check
+  whether the kernel's inner loop structure uses a dynamic loop (nl.fori_loop
+  or equivalent) with a trip count that is both known at trace time and
+  large for this call site -- if the same loop helper's other call sites in
+  the codebase pass a small trip count, that is a sign the dynamic-loop cost
+  was tolerable there but may not be here.
+
+fix_or_workaround: >
+  For a loop whose trip count is fixed and known at trace time and is large
+  enough to matter, replace the dynamic loop (nl.fori_loop) with a
+  trace-time Python for loop (full unrolling) and re-verify correctness on a
+  small shape against a CPU reference before trusting any speed number --
+  full unrolling changes the trace and is a real correctness risk, not just
+  a performance knob. Do not apply this blindly to every loop: a loop whose
+  trip count is already small, or unknown until runtime, is not where this
+  lever has been shown to help. Once applied, re-measure end to end on the
+  full production A/B (lesson isolated-bench-overstates-kernel-share) before
+  crediting it -- this was one of the few levers in this session whose
+  isolated win was later confirmed, not erased, in the full graph.
+
+evidence:
+  - kind: "measured"
+    value: "12.48-12.61ms (static=False) -> 5.88-6.05ms (static=True), token-split variant"
+    unit: "ms, tiny-sync warm median, standalone"
+    how_measured: "tiny-readback standalone comparison at production shape (D=4096,F=3072,N_PAD=9472), correctness gated first on a small shape (D=1024,F=1024,N_PAD=512, cos=0.999958, rel_l2=0.004390) before trusting the timing"
+    ref: "task75 (static=False), task82 (static=True)"
+  - kind: "measured"
+    value: "33.10% MATMUL + 25.89% LDWEIGHTS = ~59.0% matmul-related share; EVENT_SEMAPHORE ~16-19% summed across engines (sync 5.52%, scalar 3.94%, vector 3.70%, tensor 2.70%)"
+    unit: "percent of re-normalized per-opcode active time (sum of all opcodes' own active time as denominator, same method as lesson profile-opcodes-semaphore-share)"
+    how_measured: "opcode-level device-profile (neuron-explorer capture -t profile) of the static=True NEFF, same method as task77/79/83's default-MLP and non-static Kernel B profiles"
+    ref: "task83"
+    note: "against the non-static Kernel B's own ~58% EVENT_SEMAPHORE share and the default MLP's ~61.7% matmul share / ~8.6% EVENT_SEMAPHORE share (lesson profile-opcodes-semaphore-share) -- static=True moves the fused kernel's opcode mix most of the way toward the default MLP's shape, though not all the way."
+  - kind: "measured"
+    value: "12.94-13.06ms (static=False) -> 6.37-6.52ms (static=True), norm-fused variant"
+    unit: "ms, tiny-sync warm median, standalone"
+    how_measured: "same tiny-readback method as above, applied to the production norm-fused variant; correctness gated first (cos=0.999940, rel_l2=0.006012)"
+    ref: "task75 (static=False), task85 (static=True)"
+  - kind: "measured"
+    value: "device_ms_sum -11.08% (iters=5), -11.16% (iters=10); exec count 180=180 and 360=360 unchanged; host-gap difference negligible (-1.987ms and +87.388ms against device-side deltas in the thousands of ms)"
+    unit: "percent and ms, production 36-layer A/B"
+    how_measured: "profile_cosmos3_nano.py-style device-profile diff, norm-fused-static OFF vs ON, otherwise identical configuration"
+    ref: "task87 (iters=5), task88 (iters=10)"
+  - kind: "measured"
+    value: "device_ms_sum -10.25% (iters=5), -10.24% (iters=10); exec count 180=180 and 360=360 unchanged; host-gap difference negligible"
+    unit: "percent and ms, production 36-layer A/B"
+    how_measured: "device-profile method, same production A/B diff as task87/88, applied to the plain token-split static variant instead of norm-fused"
+    ref: "task90 (iters=5), task92 (iters=10)"
+  - kind: "measured"
+    value: "55.01ms/layer (off) -> 48.92ms/layer (on), diff 6.10ms/layer, against an isolated-bench-predicted diff of 6.42-6.69ms/layer"
+    unit: "ms/layer, derived from device_ms_sum / exec count"
+    how_measured: "arithmetic reconciliation combining the device-profile-derived production A/B's device_ms_sum (divided by its own exec count) with the tiny-readback standalone numbers above -- the production per-layer improvement falls inside the range the isolated bench predicted, unlike the two misleading cases in lesson isolated-bench-overstates-kernel-share"
+    ref: "task87/88, cross-checked against task75/85"
+  - kind: "measured"
+    value: "regression vs. the Kernel-B-free baseline (8062.20ms, task78): +22.79-22.84% (norm-fused, static off) -> +9.21% (norm-fused, static on); +32.08% (token-split, static off) -> +18.55% (token-split, static on)"
+    unit: "percent, device_ms_sum vs. the no-custom-kernel default"
+    how_measured: "same production device-profile diff method, each static-on variant compared against the day's Kernel-B-free default rather than against its own static-off predecessor"
+    ref: "task78, task87, task90"
+  - kind: "measured"
+    value: "1,922,353 bytes, total_exec_time=5.7405ms"
+    unit: "NEFF size and device total_exec_time"
+    how_measured: "NEFF compiled for the static=True token-split variant at production shape, cross-checked against the standalone tiny-sync figure"
+    ref: "task82, task83"
+  - kind: "measured"
+    value: "MATMUL 51,376 and LDWEIGHTS 51,376 in both NEFFs; EVENT_SEMAPHORE on the sync engine 1,172 (static) vs. 1,173 (static_db); gpsimd instruction count 3,577 vs. 3,590"
+    unit: "instruction counts"
+    how_measured: "opcode-level device-profile comparison between the static variant and a further double-buffered variant built on top of it, at matching production shape"
+    ref: "task94"
+    note: "this compares static against static+double-buffering, not against the original non-static (nl.fori_loop) version -- the equivalent instruction count for the non-static kernel was not captured in this session, so the raw instruction-count cost of unrolling itself (vs. the dynamic loop) is not established with a number here."
+
+related: ["profile-opcodes-semaphore-share", "isolated-bench-overstates-kernel-share", "isolated-bench-not-transferable"]
+open_questions:
+  - "Whether static unrolling scales to a loop with a much larger trip count than ~37, or one whose trip count is not known until runtime, was not tested."
+  - "The raw NEFF-size/instruction-count cost of unrolling, compared directly against the original non-static (nl.fori_loop) kernel at the same production shape, was not captured -- only a static-vs-static-plus-double-buffering comparison was."

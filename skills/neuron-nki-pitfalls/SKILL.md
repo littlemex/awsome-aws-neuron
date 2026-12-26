@@ -9,11 +9,18 @@ This skill packages [`docs/nki-optimization-lessons.md`](../../docs/nki-optimiza
 (the prose lessons) and [`docs/nki-lessons/`](../../docs/nki-lessons/) (the
 machine-readable record per lesson, plus a benchmark-result template, a
 verified-environment-row template, and a short general-purpose know-how list)
-for agent use. It is not an introduction to NKI or to Neuron Agentic
-Development (NAD) — for that, follow NAD's own skills (`neuron-nki-writing`,
-`neuron-nki-debugging`, `neuron-nki-profiling`, `neuron-nki-profile-querying`,
+for agent use, together with
+[`docs/neuron-measurement-method.md`](../../docs/neuron-measurement-method.md)
+and [`docs/neuron-measurement-method/`](../../docs/neuron-measurement-method/)
+(the measurement methodology those lessons' own numbers were held to, as its
+own set of rule records, including a "toward a tool" sketch of what a
+harness built around this methodology would need). It is not an
+introduction to NKI or to Neuron Agentic Development (NAD) — for that,
+follow NAD's own skills (`neuron-nki-writing`, `neuron-nki-debugging`,
+`neuron-nki-profiling`, `neuron-nki-profile-querying`,
 `neuron-explorer-profile-schema`) linked from the prose document. This skill
-is only the pitfall list and the rule for trusting a number.
+is only the pitfall list, the measurement methodology, and the rule for
+trusting a number.
 
 ## Before trusting any NKI benchmark number
 
@@ -24,7 +31,11 @@ this repository or a downstream project:
 1. **Read [`docs/nki-optimization-lessons.md`](../../docs/nki-optimization-lessons.md)
    in full** if you have not already this session. It is short; re-reading it
    is cheaper than re-discovering lesson 1 (readback-sync bandwidth illusion)
-   or lesson 2 (undeclared-alias invisible write) from scratch.
+   or lesson 2 (undeclared-alias invisible write) from scratch. If you are
+   about to decide whether a kernel-level change ships, also read
+   [`docs/neuron-measurement-method.md`](../../docs/neuron-measurement-method.md)
+   — it is the methodology those lessons' own numbers were held to, not a
+   restatement of them.
 2. **State the sync method.** A timing number must say whether device
    completion was forced with a tiny (`[1,1]`-scale) readback, a full-buffer
    readback, or read from a device-level profile. A full-buffer readback
@@ -39,8 +50,12 @@ this repository or a downstream project:
    visible through `wrap_nki`'s default calling convention.
 4. **If the number came from an isolated kernel micro-benchmark**, re-measure
    the same change end to end on the full model before reporting the
-   isolated number as the result (lesson 7). State both numbers if they
-   differ; do not report only the more favorable one.
+   isolated number as the result (lessons 7, 10, and 12). State both numbers
+   if they differ; do not report only the more favorable one, and never
+   decide to ship or abandon a change on the isolated number alone — the
+   full-graph A/B must run at `iters>=10`, with correctness checked first,
+   against the default path with no custom kernel at all, not against your
+   own previous kernel version.
 5. **Check the gap against the hardware's quoted spec.** A measured "floor"
    that is two or more orders of magnitude below a vendor-quoted peak
    (HBM bandwidth, collective bandwidth) may be a measurement artifact
@@ -67,9 +82,18 @@ this repository or a downstream project:
    own active time — not `total_exec_time` (lesson 9). Do not re-tune DMA
    engine choice or chunk size again once this shows the kernel is
    sync-bound.
+8. **If a kernel is correct and its own isolated call time looks fine**,
+   that is still not evidence it is production-ready (lesson 12) — the
+   full-graph A/B is the only check that counts, and a square (or
+   otherwise axis-ambiguous) verification shape cannot be trusted to catch
+   a weight-layout/transpose-orientation bug by itself (lesson 14).
 
 ## Before launching an optimization session on reserved hardware
 
+- **Preflight the device before a device-touching step**, not just
+  environment variables: check for processes already holding the Neuron
+  cores or a fixed port the step needs, and fail fast by name rather than
+  discovering the collision deep inside the step (lesson 13).
 - **Preflight every required environment variable** before sending a task to
   the instance, especially over something like AWS SSM Run Command where a
   failure can cost many minutes of round trip before it even reaches the
@@ -102,6 +126,12 @@ When you find a new pitfall, or add a number to an existing lesson:
 5. Only add to `docs/nki-lessons/general-purpose-knowhow.yaml` if the item
    generalizes beyond this specific lesson/repository and is not already
    covered by a NAD skill — keep that list short.
+6. If what you found is a rule about *how to measure*, not a pitfall about
+   *what went wrong* in one kernel, it may belong in
+   `docs/neuron-measurement-method/` instead (or as well) — copy its
+   `schema.json`'s shape, add a pointer from
+   `docs/neuron-measurement-method.md`, and validate with
+   `python3 docs/neuron-measurement-method/validate.py`.
 
 **Refuse to add a lesson or quote a number that lacks a sync method or a
 versions block.** A record that honestly says `"unknown"` for a field it

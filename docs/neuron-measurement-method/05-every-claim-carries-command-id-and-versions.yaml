@@ -1,0 +1,60 @@
+id: "every-claim-carries-command-id-and-versions"
+title: "Every claim carries a command id, the raw output it was read from, and the software/hardware versions it ran on"
+
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-25/2026-12-26"
+
+statement: >
+  Every number reported as measured should carry three things alongside
+  it: an opaque pointer to the run that produced it (a command id, a task
+  JSON filename, or an equivalent reference someone else could use to find
+  the exact invocation), the raw output or log line the number was read
+  from (not a paraphrase), and the software/hardware versions in effect at
+  the time (instance type, NeuronCore generation, LNC, TP degree, and the
+  compiler/runtime/framework versions). A number with no sync method
+  stated (see tiny-sync-not-full-readback) or no versions block is not a
+  result that should be quoted anywhere.
+
+rationale: >
+  This session's own records were built this way throughout -- every
+  lesson and rule record in this repository's docs/nki-lessons/ and
+  docs/neuron-measurement-method/ directories carries a `tested_on`,
+  `versions`, and per-evidence-item `ref` field, enforced by a JSON Schema
+  and a CI check (docs/nki-lessons/validate.py), specifically so that a
+  claim like "static=True cuts device time by 11%" is not just an assertion
+  but a pointer to the exact task, command, and environment that produced
+  it. An independent review of this record set during its construction
+  found and fixed several claims that were accurate in substance but had
+  drifted from their own source text (a number's unit, a retraction's
+  scope, a percentage's denominator) -- exactly the class of error that
+  keeping the raw pointer alongside every number is meant to catch, because
+  it lets a reviewer check the claim against the thing it actually came
+  from rather than against the author's memory of it.
+
+evidence:
+  - kind: "measured"
+    value: "every evidence item in docs/nki-lessons/*.yaml and docs/neuron-measurement-method/*.yaml requires kind, value, unit, how_measured, and ref, enforced by JSON Schema (required fields, additionalProperties: false)"
+    unit: "schema requirement"
+    how_measured: "docs/nki-lessons/schema.json and docs/neuron-measurement-method/schema.json, checked by docs/nki-lessons/validate.py in CI (.github/workflows/nki-lessons-validate.yml)"
+    ref: "profile-opcodes-semaphore-share"
+    note: "cited as a representative lesson; the requirement applies uniformly across every record in both directories, not just this one."
+
+related: []
+open_questions:
+  - "A harness could check, at measurement time rather than at write-up time, that a command id or task-JSON filename was actually captured before a number is allowed into any report; this was not built as a tool in this session."

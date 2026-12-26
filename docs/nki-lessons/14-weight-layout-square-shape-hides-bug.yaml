@@ -1,0 +1,91 @@
+id: "weight-layout-square-shape-hides-bug"
+title: "A square test shape can hide a weight-layout (transpose-orientation) bug that shape-checking alone would not catch"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "unknown"
+  torch: "unknown"
+  torch_neuronx_or_libtorch_neuronx_lite: "unknown"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+
+date_measured: "2026-12-25"
+
+symptom: >
+  A newly-implemented MLP kernel (ported from an existing, already-tuned
+  NKI reference implementation's linear() pattern) compiled without error
+  and ran to completion, but its output -- while matching the expected
+  scale -- had essentially zero correlation with a CPU reference
+  (cos=-0.0004). Nothing in the compile or trace process flagged a problem.
+
+root_cause: >
+  linear() (copied from flux3_kernel.py) assumes the standard nn.Linear
+  [out,in] weight layout. The model's own weight tensors (PathW.wg/wu/wd)
+  are instead stored [in,out] -- the exact layout the model's plain-torch
+  MLP already uses directly via `x @ w.wg`. Passing the [in,out] tensor to
+  code expecting [out,in] compiled and ran without any shape error, because
+  the verification shape used was D=1024, F=1024 -- a square shape, whose
+  transpose has the identical [1024,1024] shape. A wrong-axis-order weight
+  bug cannot be caught by shape checking alone when the two axes being
+  swapped happen to be the same size; it can only surface as numerically
+  wrong output, which is what happened here (correct scale, zero
+  correlation -- not a crash, not a shape mismatch, not a NaN).
+
+detection: >
+  A kernel passes every shape check, compiles cleanly, and runs to
+  completion, but its numerical output has the right order of magnitude
+  and near-zero correlation against a reference. If the kernel's
+  verification shape has any two axes of equal size (here D=F=1024), a
+  transpose-direction mismatch in an externally-supplied weight tensor is
+  specifically a bug that shape checking cannot surface at that shape,
+  because the transpose of a square tensor has the identical shape.
+
+fix_or_workaround: >
+  Fixed by adding an explicit `.t().contiguous()` on the weight tensors
+  inside _run_kernel() before passing them to linear(). Re-verified
+  correct on real hardware at the original small shape (cos=0.999958,
+  rel_l2=0.004390, both program halves individually at cos=0.999968) and,
+  separately, at production shape in the full-scale A/B that followed
+  (cos_vs_diffusers 0.99980-0.99982 for both the fused-kernel-off and
+  fused-kernel-on configurations) -- this specific layout bug did not
+  resurface at the non-square production shape once fixed. General
+  takeaways: (a) do not rely on shape-checking alone to catch a
+  weight-orientation bug -- assert or document the expected weight layout
+  ([out,in] vs. [in,out]) explicitly at a kernel's entry point rather than
+  trusting the caller's convention matches; (b) prefer a non-square
+  verification shape when first validating a kernel that consumes an
+  externally-supplied weight tensor, specifically because a square shape
+  cannot surface a transpose-direction mismatch via a shape error; (c)
+  always check numerical correctness (cosine similarity / relative L2
+  against a CPU reference) before trusting any performance number from a
+  kernel, even one that compiled and ran without error -- that check, not
+  the compiler, is what actually caught this bug.
+
+evidence:
+  - kind: "measured"
+    value: "cos=-0.0004"
+    unit: "cosine similarity, vs CPU reference, before the fix"
+    how_measured: "correctness check (cosine similarity against a CPU reference implementation of the MLP) at the small verification shape D=1024, F=1024, N_pad=512"
+    ref: "task12 (pre-fix)"
+  - kind: "measured"
+    value: "cos=0.999958, rel_l2=0.004390 (both PROGRAM0 and PROGRAM1_HALF individually at cos=0.999968)"
+    unit: "cosine similarity / relative L2, vs CPU reference, after the fix"
+    how_measured: "same correctness check at the same shape, after adding .t().contiguous() to the weight tensors inside _run_kernel()"
+    ref: "task12 (post-fix)"
+  - kind: "measured"
+    value: "cos_vs_diffusers 0.99980-0.99982, both OFF and ON"
+    unit: "cosine similarity, vs a diffusers reference, at production shape"
+    how_measured: "full-scale production A/B (D=4096, F=3072, N_pad~=9472, 36 layers, TP=4) with the layout fix already applied"
+    ref: "task13"
+
+related: ["isolated-bench-not-transferable"]
+open_questions:
+  - "Whether any other externally-supplied tensor in this codebase has an undocumented layout convention mismatch similar to this one, masked by a square or otherwise-ambiguous shape elsewhere, was not surveyed."

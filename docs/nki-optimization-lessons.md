@@ -30,13 +30,20 @@ for a short pre-flight checklist that packages this document for agent use, and
 [`docs/nki-lessons/`](./nki-lessons/) for the machine-readable twin of every
 lesson below — one YAML record per lesson, with the exact hardware and
 software versions it was measured on, and every number's evidence in a fixed,
-schema-validated shape. Every number in lessons 1–9 below has a matching
+schema-validated shape. Every number in lessons 1–14 below has a matching
 evidence entry in that directory; the appendix is the one exception — its
 figures are summary/derived numbers rather than single lesson evidence
 entries, and it says explicitly which parts are internal estimates rather
 than independently re-derived measurements. If you add a new number to this
 document, add or update its record under `docs/nki-lessons/` first (see
 [`docs/nki-lessons/README.md`](./nki-lessons/README.md)).
+
+See also [`docs/neuron-measurement-method.md`](./neuron-measurement-method.md)
+for the measurement methodology this document's own numbers follow — the
+rules for deciding with a full-graph A/B, reporting device time and
+wall-clock separately, reconciling parts against the whole, and the other
+practices that keep a number here trustworthy — with its own
+machine-readable twin under `docs/neuron-measurement-method/`.
 
 ## Summary
 
@@ -51,6 +58,11 @@ document, add or update its record under `docs/nki-lessons/` first (see
 | [7](#7-isolated-micro-benchmark-wins-do-not-reliably-transfer-to-the-full-model) | A large win in an isolated micro-benchmark evaporates (or turns out to be invalid) once wired into the full model | Re-measure end-to-end after every kernel-level change; never ship on the strength of the isolated number alone |
 | [8](#8-operational-pitfalls-with-a-json-driven-task-runner-over-ssm) | A generic JSON task runner's own `"env"` block looks like a default but is never read; `list-commands --instance-id` can silently drop entries | Preflight-check required variables before sending the task; use unfiltered `list-commands` or `get-command-invocation` directly |
 | [9](#9-a-flat-device-exec-counthost-gap-diff-clears-the-graph-boundary-profile-opcodes-to-find-a-synchronization-heavy-kernel) | A fused kernel's production regression showed identical device-exec count and a flat host-side gap OFF vs ON — no sign of extra work at the graph boundary, but the device-total and wall-clock regression percentages did not fully reconcile | Diff device-exec count and host gap first to check the graph boundary, then profile opcodes and compare the compute-opcode share against the sync-primitive (`EVENT_SEMAPHORE`) share, reported as an inference, not a proof |
+| [10](#10-isolated-single-kernel-benches-overstate-a-kernels-production-share-and-its-gains) | An isolated attention benchmark implied a 74% layer share that, on reconciliation against an independent whole-graph budget, was arithmetically impossible; a separately-fused kernel's isolated call time showed no sign of a regression that the full graph then revealed | Only a full-graph A/B against the no-custom-kernel default decides; reconcile any isolated per-kernel share against an independent whole-graph budget before reporting it |
+| [11](#11-static-python-level-unrolling-instead-of-nlfori_loop-cuts-cross-engine-handoffs-for-a-large-fixed-trip-count-loop) | A kernel's dynamic (`nl.fori_loop`) inner loop paid cross-engine synchronization on every one of ~37 iterations per call, because its call site (unlike the reference it was copied from) passes a large, fixed trip count | Replace the dynamic loop with a trace-time Python `for` loop (full unrolling) when the trip count is fixed, known at trace time, and large — re-verify correctness on a small shape first, and re-measure end to end |
+| [12](#12-a-correct-fully-fused-nki-kernel-can-still-be-slower-than-the-compilers-own-default-lowering) | A hand-fused attention+MLP+collectives kernel was numerically correct and its isolated call time showed no problem, but it measured clearly slower than the default (no-custom-kernel) path on the full production graph | Correctness and a clean isolated call time are not evidence of a production win; decide with a full-graph A/B against the no-custom-kernel default |
+| [13](#13-stale-device-holding-processes-make-the-next-device-touching-task-fail-at-init-preflight-and-process-group-cleanup-fix-it) | A device-touching task failed on a port collision caused by another job still holding resources from an earlier, unrelated run | Preflight the device/ports for holding PIDs before starting a device-touching step, and isolate each step into its own process group so a cancelled run only cleans up after itself |
+| [14](#14-a-square-test-shape-can-hide-a-weight-layout-transpose-orientation-bug-that-shape-checking-alone-would-not-catch) | A kernel compiled and ran cleanly but produced near-zero-correlation output, because a weight tensor's [in,out] vs. [out,in] layout was swapped and the square verification shape (1024×1024) could not surface this via a shape error | Assert the expected weight layout explicitly, prefer a non-square verification shape for layout-sensitive kernels, and always check numerical correctness before trusting a performance number |
 
 ## 1. A full readback can look like an HBM bandwidth wall
 
@@ -573,6 +585,324 @@ synchronization overhead and DMA-engine choice as cleanly separate causes.
   before concluding either number is wrong (see the `EVENT_SEMAPHORE`
   denominator mismatch above) — and report both the raw tool output and any
   re-normalization you apply, rather than only the re-normalized number.
+
+## 10. Isolated single-kernel benches overstate a kernel's production share and its gains
+
+*Structured record: [`docs/nki-lessons/10-isolated-bench-overstates-kernel-share.yaml`](./nki-lessons/10-isolated-bench-overstates-kernel-share.yaml)*
+
+**Symptom.** Two unrelated attempts in the same session to use an isolated
+single-kernel (or single-call) benchmark to make a production decision both
+turned out to be misleading, in opposite directions. (1) A standalone,
+tiny-sync-timed measurement of just the flash-attention kernel at production
+per-layer shape read ~32.7ms per layer, and combined with the already-known
+default MLP kernel time (~5.36ms) to imply attention was ~74.0% of the known
+44.2ms/layer device budget. (2) A fully correct, hand-fused
+attention+MLP+collectives kernel measured only 8.34–8.46ms per isolated,
+warm, post-compile call — with no sign of any problem — before it was wired
+into the real serving path.
+
+**Root cause.** An isolated kernel (or single-call) benchmark necessarily
+removes context that the real 36-layer production graph still has: other
+layers' weight-DMA prefetch and independent computation overlapping with
+this call's own synchronization waits, and scheduling/overlap decisions the
+compiler makes differently when more surrounding work is present. This
+caused the isolated number to misrepresent the kernel's real production
+contribution in both directions observed in this session.
+
+*Case 1 (overestimate, attention share).* The ~32.7ms isolated attention
+figure (and the derived ~74.0% share) was retracted after a
+parts-vs-whole consistency check: the production default (non-NKI)
+attention path (`model.core.attend`), measured standalone at the identical
+shape with the identical tiny-sync method, came out to ~82.9ms warm —
+which, on its own, already exceeds the independently-measured,
+full-36-layer-graph-derived budget of 44.2ms/layer (a measurement that
+sliced the real graph at layer boundaries, not an isolated call). An
+82.9ms single-stage isolated number cannot fit inside a 44.2ms/layer total
+budget; the isolated number is the one that is wrong. The same overestimate
+logic almost certainly also applies to the ~32.7ms NKI-attention figure,
+for the same reason, though this was not separately re-measured.
+
+*Case 2 (silent miss, kernel fusion).* The hand-fused attention+MLP
+kernel's isolated post-compile call time (8.34–8.46ms/call) showed no sign
+of any regression. Only the full production 36-layer A/B (iters=10,
+correctness gated first against a CPU reference, otherwise-identical
+configuration, compared against the day's default path with no custom
+attention or MLP kernel at all — not against a previous, separately-fused
+kernel) revealed a real regression (see lesson 12): wall-clock median
+2428.037ms → 2747.047ms (+13.14% worse), device_ms_sum 16141.381ms →
+19317.813ms (+19.68% worse). Correctness was never in question
+(cos=1.000040, rel_l2=0.006781 against a real 4-rank CPU-reference check) —
+only the isolated performance number was misleading.
+
+Two further levers tried earlier in the same session — tile width, and
+explicit double buffering of DMA against matmul — showed zero effect
+already in their own isolated benchmarks, and were therefore not promoted
+to a full-graph A/B on that basis alone, except for double buffering,
+which was still cross-checked against the full 36-layer graph anyway (per
+an explicit instruction to do so) and confirmed null there too
+(device_ms_sum −0.16%, wall-clock +0.82%, both noise-level). That is the
+one case in this session where the isolated bench's prediction and the
+full-graph result agreed; the two cases above are the ones where they did
+not.
+
+**How to detect it.** Before trusting an isolated kernel-level number for
+either a "what is using the time" question or a "does this change help"
+question, run two checks. First, reconcile the isolated number against an
+independently measured whole-graph budget for the same scope wherever one
+exists: if an isolated single-call number, taken at face value, already
+exceeds (or, by simple multiplication by its call count, would exceed) the
+known total budget for that scope, the isolated number is the one that is
+wrong, not the total. Second, for any decision about whether to ship or
+abandon an optimization, always run the full production A/B (iters≥10,
+correctness gated first, otherwise-identical configuration except the one
+flag under test, compared against the default path with no custom kernel
+at all, not against your own previous kernel version) before deciding — an
+isolated micro-benchmark number, however clean it looks, is a hypothesis
+about direction only, not a result.
+
+**What to do.**
+
+- Never report a layer/kernel share derived purely from an isolated number
+  (even a simple per-call-time times call-count multiplication) without
+  first checking it against an independent whole-graph measurement of the
+  same budget.
+- Never ship (or abandon) an optimization on the strength of an isolated
+  benchmark alone — decide only with a full 36-layer A/B against the
+  no-custom-kernel default, run at iters≥10 with correctness gated first.
+- When an isolated bench's result disagrees with the full graph, treat the
+  full graph as correct and retract the isolated-derived claim explicitly
+  (do not quietly stop citing it) — see the retraction in this lesson's own
+  evidence.
+
+## 11. Static Python-level unrolling, instead of `nl.fori_loop`, cuts cross-engine handoffs for a large, fixed-trip-count loop
+
+*Structured record: [`docs/nki-lessons/11-static-unroll-cuts-cross-engine-handoffs.yaml`](./nki-lessons/11-static-unroll-cuts-cross-engine-handoffs.yaml)*
+
+**Symptom.** The fused MLP kernel (lesson 9) was confirmed to spend a large
+share of its instruction-time budget on cross-engine `EVENT_SEMAPHORE`
+synchronization rather than on matmul/load-weights work, with no lever yet
+found that reduced it. The kernel's own `linear()` helper (copied from an
+already-tuned reference implementation) takes a `static` argument, always
+left at its default `False`, that had never been benchmarked.
+
+**Root cause.** `linear()`'s own token-tile and output-block loops go
+through a shared helper, `tloop(n, body)`: if `n==1` it calls `body(0)`
+directly; if `n>1` it uses `nl.fori_loop` (a dynamic loop), paying one
+round of cross-engine synchronization per iteration. The reference
+implementation this was copied from almost never pays this cost, because
+its own call sites happen to pass a small `n` (it processes one small
+per-call token range at a time, interleaved with attention in the same
+trace). This kernel's own call site is different: it processes all ~37
+token tiles in one call, so `static=False` means ~37 dynamic-loop
+iterations per `linear()` call, each paying its own synchronization
+overhead. Setting `static=True` replaces the `nl.fori_loop` with a
+trace-time Python `for` loop — full unrolling — removing that
+per-iteration synchronization entirely in exchange for a larger compiled
+trace.
+
+This only pays off when the loop's trip count is both known at trace time
+and large enough that the per-iteration dynamic-loop synchronization cost
+dominates; a loop whose call sites already pass a small, fixed `n` (like
+the reference implementation's own usage) has little or nothing to gain,
+because it was barely paying the dynamic-loop tax to begin with.
+
+**Cost.** The compiled NEFF for the static=True token-split variant was
+1,922,353 bytes at production shape. A later opcode-level comparison
+between this kernel and a further double-buffered variant built on top of
+it found 51,376 `MATMUL` instructions and 51,376 `LDWEIGHTS` instructions
+in both NEFFs — this session did not separately capture the equivalent
+instruction count or NEFF size for the original, non-static
+(`nl.fori_loop`) version of this same production-shape kernel, so a direct
+byte-for-byte or instruction-count comparison of static vs. non-static was
+not made; only that full unrolling requires the trip count to be fixed and
+known at trace time, and that unrolling a loop with an unknown or much
+larger trip count than ~37 was not tried. The other real cost paid every
+time a new static variant was introduced was a correctness re-check on a
+small CPU-reference shape before trusting any timing number from it,
+because full unrolling changes the trace size and risks the unrolled
+Python loop's indexing silently diverging from the dynamic loop's.
+
+**How to detect it.** Profile a kernel's opcode mix (lesson 9) and look for
+a high cross-engine-synchronization-primitive share. Then check whether the
+kernel's inner loop structure uses a dynamic loop (`nl.fori_loop` or
+equivalent) with a trip count that is both known at trace time and large
+for this call site — if the same loop helper's other call sites in the
+codebase pass a small trip count, that is a sign the dynamic-loop cost was
+tolerable there but may not be here.
+
+**What to do.**
+
+- For a loop whose trip count is fixed and known at trace time and is
+  large enough to matter, replace the dynamic loop (`nl.fori_loop`) with a
+  trace-time Python `for` loop (full unrolling) and re-verify correctness
+  on a small shape against a CPU reference before trusting any speed
+  number — full unrolling changes the trace and is a real correctness
+  risk, not just a performance knob.
+- Do not apply this blindly to every loop: a loop whose trip count is
+  already small, or unknown until runtime, is not where this lever has
+  been shown to help.
+- Once applied, re-measure end to end on the full production A/B (lesson
+  10) before crediting it — this was one of the few levers in this session
+  whose isolated win was later confirmed, not erased, in the full graph: a
+  −11.08%/−11.16% device-time improvement standalone (norm-fused variant)
+  and −10.25%/−10.24% (plain token-split variant), each reproduced at
+  iters=5 and iters=10, with the device-execution-instruction count
+  unchanged and the host-side gap difference negligible both times.
+
+## 12. A correct, fully-fused NKI kernel can still be slower than the compiler's own default lowering
+
+*Structured record: [`docs/nki-lessons/12-fused-kernel-loses-to-default-lowering.yaml`](./nki-lessons/12-fused-kernel-loses-to-default-lowering.yaml)*
+
+**Symptom.** After exhausting every other identified lever for the
+fused-MLP regression (tile width, cross-engine-handoff reduction via static
+unrolling, explicit double buffering — lessons 10 and 11), the one
+remaining idea was a deeper fusion: merge attention, its output projection,
+both all-reduce collectives, both residual adds, and the MLP into a single
+NKI trace per layer, removing the host-visible boundary between attention
+and MLP entirely. The new kernel compiled, traced correctly at production
+shape, and passed a real 4-rank correctness check against a CPU reference.
+
+**Root cause.** A hand-fused, multi-stage kernel being numerically correct
+does not make it faster than the compiler's own default lowering of the
+same stages as separate, unfused operations. The new kernel
+(`gen_attn_mlp_fused_kernel`: attention + o_proj + AR1 + residual1 + MLP +
+AR2 + residual2 in one `@nki.jit`, with the two-program split axis changed
+from KV-parallel to query-tile-parallel specifically to remove an
+inter-program barrier) was correct (cos=1.000040, rel_l2=0.006781) and its
+isolated, warm, post-compile call time (8.34–8.46ms/call) showed no sign of
+a problem. But the only decision that matters — a full production
+36-layer A/B against the day's default path with no custom attention or
+MLP kernel at all, not against a previous, separately-fused kernel — found
+it clearly slower on both axes: wall-clock median 2428.037ms → 2747.047ms
+(+13.14%), device_ms_sum 16141.381ms → 19317.813ms (+19.68%). Unlike the
+fused-MLP-only regression (lesson 9), no opcode-level profile of this
+specific fused kernel was captured in this session, so the internal cause
+of the slowdown (lost compiler-level scheduling freedom once the stages are
+fused into one hand-written trace, a specific inefficiency in how the fused
+kernel itself orchestrates its own cross-engine handoffs, or something
+else) was not further isolated.
+
+**How to detect it.** Passing a correctness gate (a real multi-rank launch
+compared against a CPU reference) is necessary but not sufficient evidence
+that a fused kernel is production-ready. An isolated, warm, post-compile
+call time showing no sign of trouble is also not sufficient — it is exactly
+the kind of number lesson 10 found could miss a real regression entirely.
+The only decision that counts is a full production A/B (iters≥10) against
+the default path with no custom kernel for either stage.
+
+**What to do.**
+
+- Do not ship a hand-fused kernel on correctness alone, and do not treat an
+  isolated post-compile call time as evidence of a performance win or the
+  absence of a regression.
+- Run the full production A/B against the no-custom-kernel default before
+  deciding.
+- When it loses, the documented and defensible fallback is simply not using
+  any custom kernel for that stage — which is what this session's
+  production recommendation ended up being, after all four identified
+  levers (tile width, cross-engine handoff reduction, double buffering,
+  and this full attention+MLP fusion) were each tried against the full
+  production graph and none beat the no-custom-kernel default.
+
+## 13. Stale device-holding processes make the next device-touching task fail at init; preflight and process-group cleanup fix it
+
+*Structured record: [`docs/nki-lessons/13-device-preflight-and-process-group-cleanup.yaml`](./nki-lessons/13-device-preflight-and-process-group-cleanup.yaml)*
+
+This is not NKI-specific, but it cost a full SSM round trip in this session
+and applies to any generic task runner invoked against reserved device
+hardware.
+
+**Symptom.** A device-touching task failed partway through a long
+capacity-block session, with an error that had nothing to do with the
+kernel code under test: a port-bind collision on the fixed default port
+used by the task's own profiling server, caused by another job that was
+still running concurrently on the same host.
+
+**Root cause.** The generic JSON-driven task runner (`task_runner.sh`) had
+no mechanism to check, before starting a step that touches the Neuron
+device or a fixed network port, whether the device's cores or that port
+were already held by another process — crashed, leftover, or simply still
+running from an earlier step. Nothing failed until the colliding step
+itself tried to bind, by which point a full SSM round trip had already been
+spent.
+
+**How to detect it.** A device-touching step fails with a port-bind or
+device/engine-init-style error that has nothing to do with the kernel code
+itself, on a host that has run multiple jobs across a session (especially
+after a crashed or killed earlier run). Check which PIDs currently hold the
+Neuron cores (`neuron-ls -j` on this stack) before assuming the kernel or
+the test harness is at fault.
+
+**What to do.** Add two permanent mechanisms to the task runner, both
+verified on real hardware.
+
+- **Device preflight.** A new top-level task-JSON field (`device_check:
+  true`) that, before running any step, enumerates the PIDs currently
+  holding the Neuron cores (`neuron-ls -j`) and fails immediately,
+  reporting those PIDs by name, if any are found — deliberately with no
+  pattern-matching auto-kill; deciding which process to keep or stop is
+  left to a human.
+- **Process-group isolation.** Each step's actual command runs in its own
+  new process group (`setsid`), with a trap installed so that if the
+  orchestrating script itself is interrupted or force-killed, only that
+  one step's process group is collapsed — not other, unrelated work still
+  running on the same host.
+- Both branches of the preflight were exercised on real hardware: cores
+  free (the check passes through transparently) and cores deliberately
+  held (by running `nccom-test`, which the check correctly detected and
+  refused, reporting the holding PID).
+
+## 14. A square test shape can hide a weight-layout (transpose-orientation) bug that shape-checking alone would not catch
+
+*Structured record: [`docs/nki-lessons/14-weight-layout-square-shape-hides-bug.yaml`](./nki-lessons/14-weight-layout-square-shape-hides-bug.yaml)*
+
+**Symptom.** A newly-implemented MLP kernel (ported from an existing,
+already-tuned NKI reference implementation's `linear()` pattern) compiled
+without error and ran to completion, but its output — while matching the
+expected scale — had essentially zero correlation with a CPU reference
+(cos=−0.0004). Nothing in the compile or trace process flagged a problem.
+
+**Root cause.** `linear()` (copied from the reference implementation)
+assumes the standard `nn.Linear` `[out,in]` weight layout. The model's own
+weight tensors are instead stored `[in,out]` — the exact layout the model's
+plain-torch MLP already uses directly. Passing the `[in,out]` tensor to
+code expecting `[out,in]` compiled and ran without any shape error, because
+the verification shape used was D=1024, F=1024 — a *square* shape, whose
+transpose has the identical `[1024,1024]` shape. A wrong-axis-order weight
+bug cannot be caught by shape checking alone when the two axes being
+swapped happen to be the same size; it can only surface as numerically
+wrong output, which is what happened here (correct scale, zero correlation
+— not a crash, not a shape mismatch, not a NaN).
+
+**How to detect it.** A kernel passes every shape check, compiles cleanly,
+and runs to completion, but its numerical output has the right order of
+magnitude and near-zero correlation against a reference. If the kernel's
+verification shape has any two axes of equal size, a transpose-direction
+mismatch in an externally-supplied weight tensor is specifically a bug that
+shape checking cannot surface at that shape, because the transpose of a
+square tensor has the identical shape.
+
+**What to do.**
+
+- Fixed here by adding an explicit `.t().contiguous()` on the weight
+  tensors before passing them to `linear()`. Re-verified correct on real
+  hardware at the original small shape (cos=0.999958, rel_l2=0.004390) and,
+  separately, at production shape in the full-scale A/B that followed
+  (cos_vs_diffusers 0.99980–0.99982 for both the fused-kernel-off and
+  fused-kernel-on configurations) — this specific layout bug did not
+  resurface at the non-square production shape once fixed.
+- Do not rely on shape-checking alone to catch a weight-orientation bug —
+  assert or document the expected weight layout (`[out,in]` vs. `[in,out]`)
+  explicitly at a kernel's entry point rather than trusting the caller's
+  convention matches.
+- Prefer a non-square verification shape when first validating a kernel
+  that consumes an externally-supplied weight tensor, specifically because
+  a square shape cannot surface a transpose-direction mismatch via a shape
+  error.
+- Always check numerical correctness (cosine similarity / relative L2
+  against a CPU reference) before trusting any performance number from a
+  kernel, even one that compiled and ran without error — that check, not
+  the compiler, is what actually caught this bug.
 
 ## General-purpose optimization know-how
 

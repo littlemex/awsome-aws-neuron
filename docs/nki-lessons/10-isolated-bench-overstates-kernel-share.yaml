@@ -1,0 +1,155 @@
+id: "isolated-bench-overstates-kernel-share"
+title: "Isolated single-kernel benches overstate a kernel's production share and its gains"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite (torch_xla 2.13.0 runtime); torch_neuronx not used by this stack"
+  vllm_neuron: "unknown (venv name implies vLLM 0.32.0; the vllm_neuron plugin's own version was not recorded)"
+  os_ami: "unknown"
+
+date_measured: "2026-12-26"
+
+symptom: >
+  Two unrelated attempts in the same session to use an isolated single-kernel
+  (or single-call) benchmark to make a production decision both turned out to
+  be misleading, in opposite directions. (1) A standalone, tiny-sync-timed
+  measurement of just the flash-attention kernel at production per-layer
+  shape read ~32.7ms per layer, and combined with the already-known default
+  MLP kernel time (~5.36ms) to imply attention was ~74.0% of the known
+  44.2ms/layer device budget. (2) A fully correct, hand-fused
+  attention+MLP+collectives kernel (built to remove the host-visible boundary
+  between the two stages) measured only 8.34-8.46ms per isolated, warm,
+  post-compile call -- with no sign of any problem -- before it was wired
+  into the real serving path.
+
+root_cause: >
+  An isolated kernel (or single-call) benchmark necessarily removes context
+  that the real 36-layer production graph still has: other layers' weight-DMA
+  prefetch and independent computation overlapping with this call's own
+  synchronization waits, and scheduling/overlap decisions the compiler makes
+  differently when more surrounding work is present. This caused the isolated
+  number to misrepresent the kernel's real production contribution in both
+  directions observed in this session.
+
+  Case 1 (overestimate, attention share). The ~32.7ms isolated attention
+  figure (and the derived ~74.0% share) was retracted after a
+  parts-vs-whole consistency check: the production default (non-NKI)
+  attention path (`model.core.attend`), measured standalone at the identical
+  shape with the identical tiny-sync method, came out to ~82.9ms warm --
+  which, on its own, already exceeds the independently-measured,
+  full-36-layer-graph-derived budget of 44.2ms/layer (task07, a measurement
+  that sliced the real graph at layer boundaries, not an isolated call). An
+  82.9ms single-stage isolated number cannot fit inside a 44.2ms/layer total
+  budget; the isolated number is the one that is wrong. The same overestimate
+  logic almost certainly also applies to the ~32.7ms NKI-attention figure,
+  for the same reason, though this was not separately re-measured.
+
+  Case 2 (silent miss, kernel fusion). The hand-fused attention+MLP kernel's
+  isolated post-compile call time (8.34-8.46ms/call) showed no sign of any
+  regression. Only the full production 36-layer A/B (iters=10, correctness
+  gated first against a CPU reference, otherwise-identical configuration,
+  compared against the day's default path with no custom attention or MLP
+  kernel at all -- not against a previous, separately-fused kernel) revealed
+  a real regression: wall-clock median 2428.037ms -> 2747.047ms (+13.14%
+  worse), device_ms_sum 16141.381ms -> 19317.813ms (+19.68% worse).
+  Correctness was never in question (cos=1.000040, rel_l2=0.006781 against a
+  real 4-rank CPU-reference check) -- only the isolated performance number
+  was misleading.
+
+  Two further levers tried earlier in the same session (tile width, and
+  explicit double buffering of DMA against matmul) showed zero effect
+  already in their own isolated benchmarks, and were therefore not promoted
+  to a full-graph A/B on that basis alone (the project's own stated
+  decision rule: do not spend a full-graph A/B on a lever an isolated bench
+  already shows is null) -- except for double buffering, which was, per an
+  explicit instruction, still cross-checked against the full 36-layer graph
+  anyway and confirmed null there too (device_ms_sum -0.16%, wall-clock
+  +0.82%, both noise-level). That is the one case in this session where the
+  isolated bench's prediction and the full-graph result agreed; cases 1 and
+  2 above are the ones where they did not.
+
+detection: >
+  Before trusting an isolated kernel-level number for either a "what is
+  using the time" question or a "does this change help" question, run two
+  checks. First, reconcile the isolated number against an independently
+  measured whole-graph budget for the same scope wherever one exists: if an
+  isolated single-call number, taken at face value, already exceeds (or, by
+  simple multiplication by its call count, would exceed) the known total
+  budget for that scope, the isolated number is the one that is wrong, not
+  the total. Second, for any decision about whether to ship or abandon an
+  optimization, always run the full production A/B (iters>=10, correctness
+  gated first, otherwise-identical configuration except the one flag under
+  test, compared against the default path with no custom kernel at all, not
+  against your own previous kernel version) before deciding -- an isolated
+  micro-benchmark number, however clean it looks, is a hypothesis about
+  direction only, not a result.
+
+fix_or_workaround: >
+  Treat every isolated-kernel number as provisional until it clears both
+  checks above. For a "what is using the time" question, never report a
+  layer share derived purely from an isolated number (even a simple
+  per-call-time times call-count multiplication) without first checking it
+  against an independent whole-graph measurement of the same budget. For a
+  "does this change help" question, never ship (or abandon) an optimization
+  on the strength of an isolated benchmark alone -- decide only with a full
+  36-layer A/B against the no-custom-kernel default, run at iters>=10 with
+  correctness gated first.
+
+evidence:
+  - kind: "measured"
+    value: "32.677-32.697ms"
+    unit: "ms, tiny-sync warm, full N=9436 query set (10-way static split inside fused_gen_attend)"
+    how_measured: "tiny-readback standalone timing of the NKI flash-attention kernel (gen_flash_attn_kernel via fused_gen_attend) at production per-TP-rank shape, cross-checked twice with an independent process restart (32.7ms then 32.677-32.697ms) and a deterministic NEFF content hash"
+    ref: "task97 (standalone)"
+  - kind: "measured"
+    value: "74.0% (32.7ms attention + 5.36ms MLP ~= 38.1ms of 44.2ms/layer)"
+    unit: "percent, derived layer share"
+    how_measured: "arithmetic combination of two tiny-readback standalone figures (task97's attention figure and the already-known default-MLP figure, lesson profile-opcodes-semaphore-share's 5.35-5.37ms), against the independently-measured 44.2ms/layer production budget (task07)"
+    ref: "task97"
+    note: "retracted -- see the 82.9ms contradiction below. Kept here as a record of the number that was produced and later withdrawn, not as a usable figure."
+  - kind: "measured"
+    value: "94.8% sync_engine_active_time_percent (3.4876ms / 3.666ms total_exec_time); tensor_engine=53.4%, vector_engine=78.6%, scalar_engine=65.1%, dma_active_time_percent=90.6%, mfu_hlo_estimated_percent=13.7%"
+    unit: "percent, device-profile opcode/engine summary"
+    how_measured: "neuron-explorer capture --output-format=summary-json of the standalone single-Q_CHUNK attention NEFF (2.1MB, small enough for view to complete; the full N=9436 NEFF, 553MB ntff, hit the same 60-second view timeout as other large production NEFFs in this session)"
+    ref: "task98"
+  - kind: "measured"
+    value: "~82.9ms warm, standalone (same shape/method as the NKI attention figure above)"
+    unit: "ms, tiny-sync warm"
+    how_measured: "standalone tiny-readback timing of the production default (non-NKI) attention path, model.core.attend, at the identical per-TP-rank shape (N=9436, M=9472, q_chunk=1024)"
+    ref: "task99"
+    note: "this number alone, times 36 layers (~2984ms), exceeds the independently-measured 36-layer production budget of ~1591ms (task07, a real-graph layer-boundary slice, not an isolated call) -- a logical impossibility that led to retracting the task97/98 '74.0% attention share' reading. The static=True MLP production-ready finding (a separate lesson) is unaffected by this retraction: it was measured directly on the full 36-layer A/B, not derived from an isolated call."
+  - kind: "measured"
+    value: "cos=1.000040, rel_l2=0.006781"
+    unit: "cosine similarity / relative L2, vs CPU reference"
+    how_measured: "real 4-rank launch correctness check of the new fused attn+o_proj+AR1+residual1+MLP+AR2+residual2 kernel (gen_attn_mlp_fused_kernel) at production shape"
+    ref: "task102"
+  - kind: "measured"
+    value: "8.34-8.46ms per call"
+    unit: "ms, warm post-compile standalone call time"
+    how_measured: "isolated standalone timing of the fused kernel, explicitly noted in the source as direction-only, not a production-equivalent number; sync method is not stated for this specific figure"
+    ref: "task102"
+  - kind: "measured"
+    value: "wall-clock median 2428.037ms -> 2747.047ms (+13.14%); device_ms_sum 16141.381ms -> 19317.813ms (+19.68%)"
+    unit: "ms and percent, production 36-layer A/B, iters=10"
+    how_measured: "device-profile method, profile_cosmos3_nano.py-style production A/B, COSMOS3_NANO_GEN_MEGAKERNEL_ATTN_MLP_FUSED=0 vs =1, baseline = the day's default production path with no custom attention or MLP kernel enabled at all"
+    ref: "task104"
+  - kind: "measured"
+    value: "device_ms_sum -0.16%; wall-clock median +0.82% (both noise-level)"
+    unit: "percent, production 36-layer A/B, iters=10"
+    how_measured: "norm-fused+static vs norm-fused+static+explicit-double-buffering, same A/B method as above; this is the one case in this session where an isolated bench's null result (task93) was separately confirmed null on the full graph rather than contradicted"
+    ref: "task101"
+
+related: ["isolated-bench-not-transferable", "profile-opcodes-semaphore-share", "static-unroll-cuts-cross-engine-handoffs", "fused-kernel-loses-to-default-lowering"]
+open_questions:
+  - "Whether the ~32.7ms NKI-attention standalone figure is overestimated by a similar factor to the default path's ~82.9ms-vs-44.2ms-budget contradiction was not separately re-measured; the true per-layer attention/MLP/projection/collective breakdown remains unmeasured (blocked by neuron-explorer's silent failure on large production NEFFs)."
+  - "No opcode-level profile of the fused attn+MLP kernel (task102/104) was captured to isolate why it lost to the default lowering, unlike the separate MLP-only fusion case (lesson profile-opcodes-semaphore-share)."
