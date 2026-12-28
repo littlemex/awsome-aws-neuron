@@ -1,0 +1,48 @@
+8981710 2026-12-28 15:33:12 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-5-on6) perf(dense-trn2): all-reduce the matvec output from SBUF, no HBM staging
+80b710f 2026-12-28 15:30:14 +0000  perf(dense-trn2): keep the residual bf16, drop the post-all-reduce copy
+11c1cd7 2026-12-28 15:27:38 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-5) perf(dense-trn2): prefetch norm weights ahead of the all-reduces
+61b99b8 2026-12-28 15:24:54 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-6) perf(dense-trn2): integrate plan 5 stage 4, on-chip MLP h broadcast
+fb28c21 2026-12-28 15:24:05 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/profile-phases-6) wip(profile): map phases of 7d5d123's integrated kernel
+ab3cece 2026-12-28 15:23:31 +0000  perf(dense-trn2): broadcast the MLP h vector on-chip, drop s_h scratch
+537058c 2026-12-28 15:23:24 +0000  feat(profile): name the kernel source in the phase map
+6502438 2026-12-28 15:23:24 +0000  fix(profile): detect stale source lines and time unprofiled calls
+daf4daa 2026-12-28 15:23:24 +0000  fix(profile): leave the profiled NeuronCore set to the runtime
+a515f12 2026-12-28 15:23:24 +0000  fix(profile): read sharded tables, place shared helpers by trace order
+b4cfa92 2026-12-28 15:23:24 +0000  feat(profile): add plan 1's helper spans and phase program to the map
+d192109 2026-12-28 15:23:24 +0000  feat(profile): map phases of plan 1's kernel for the timeline
+b76e1ea 2026-12-28 15:23:24 +0000  fix(profile): ingest torch-neuronx session NTFFs and map them to ranks
+abea286 2026-12-28 15:23:24 +0000  fix(profile): capture NTFFs through a torch-neuronx profiler session
+1732e61 2026-12-28 15:23:24 +0000  feat(profile): add per-phase timeline capture and window reducer
+b79fb4f 2026-12-28 15:22:13 +0000  perf(dense-trn2): integrate plan 5 stage 3, on-chip q/k/v regroup
+98e2f25 2026-12-28 15:20:02 +0000  perf(dense-trn2): regroup q/k/v into heads on-chip, drop their scratch
+097140b 2026-12-28 15:19:38 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/profile-phases) feat(profile): name the kernel source in the phase map
+f7c29a6 2026-12-28 15:19:38 +0000  fix(profile): detect stale source lines and time unprofiled calls
+fd90ddb 2026-12-28 15:19:31 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-2) fix(profile): detect stale source lines and time unprofiled calls
+7d5d123 2026-12-28 15:16:27 +0000  perf(dense-trn2): integrate plan 5 stage 2, on-chip qr/score/P moves
+4ca7a3c 2026-12-28 15:14:46 +0000  perf(dense-trn2): drop j-major weight loads; keep on-chip transposes
+f8e537f 2026-12-28 15:13:12 +0000  wip: q/k/v j-major + transposes, hoisted rope tables, pvs masks (sim identical)
+dc118be 2026-12-28 15:11:04 +0000  fix(profile): leave the profiled NeuronCore set to the runtime
+333e2cb 2026-12-28 15:11:04 +0000  fix(profile): leave the profiled NeuronCore set to the runtime
+ca9e4ad 2026-12-28 15:10:33 +0000  perf(dense-trn2): move qr/h broadcasts and score/P transposes on-chip
+225d2c5 2026-12-28 15:10:25 +0000  fix(profile): read sharded tables, place shared helpers by trace order
+17ec277 2026-12-28 15:10:25 +0000  fix(profile): read sharded tables, place shared helpers by trace order
+435d848 2026-12-28 15:09:19 +0000  feat(profile): add plan 1's helper spans and phase program to the map
+4c9d305 2026-12-28 15:09:07 +0000  perf(dense-trn2): integrate plan 5, TensorE row broadcasts
+d5ef33d 2026-12-28 15:06:47 +0000  perf(dense-trn2): integrate plan 4, lm_head split across LNC=2 cores
+da27d40 2026-12-28 15:06:24 +0000  perf(dense-trn2): integrate plan 3, fused dots and token-major scores
+d05bea6 2026-12-28 15:03:00 +0000  perf(dense-trn2): broadcast xn, xn2, xf and attn output on TensorE
+31b9b94 2026-12-28 14:59:41 +0000  fix(profile): ingest torch-neuronx session NTFFs and map them to ranks
+e769082 2026-12-28 14:59:41 +0000  feat(profile): map phases of plan 1's kernel for the timeline
+f061b01 2026-12-28 14:59:41 +0000  fix(profile): ingest torch-neuronx session NTFFs and map them to ranks
+f594364 2026-12-28 14:55:13 +0000  fix(profile): capture NTFFs through a torch-neuronx profiler session
+fa8a17e 2026-12-28 14:55:06 +0000  fix(profile): capture NTFFs through a torch-neuronx profiler session
+2439301 2026-12-28 14:55:01 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-4) perf(dense-trn2): split lm_head and argmax across the two LNC=2 cores
+fc16173 2026-12-28 14:52:47 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-3) perf(dense-trn2): use fused dot products and token-major QK scores
+847c275 2026-12-28 14:50:16 +0000  wip: fused multiply-reduce in matvec and lm_head
+45e277e 2026-12-28 14:49:25 +0000  feat(profile): add per-phase timeline capture and window reducer
+9ae821e 2026-12-28 14:48:41 +0000  feat(profile): add per-phase timeline capture and window reducer
+8a7afb6 2026-12-28 14:43:32 +0000  (vibesys/result/dense-qwen3-0.6b-trn2, vibesys-work/dense-qwen3-0.6b-trn2/plan-1) feat(dense-trn2): one-kernel Qwen3-0.6B decode step on TP4
+81960c3 2026-12-28 14:41:53 +0000  wip: devtest keeps rank tensors alive until read
+1a8d761 2026-12-28 14:39:47 +0000  wip: write next_token as int32 low word; add int64 probe to devtest
+11cfcc0 2026-12-28 14:34:10 +0000  wip: first full NKI megakernel (passes CPU multi-rank simulator)
+8814cd9 2026-12-28 14:17:49 +0000  (HEAD -> main) megakernel example tasks
