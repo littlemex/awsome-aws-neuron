@@ -1,0 +1,41 @@
+# One unprivileged Pod on a trn2.3xlarge node for the optimizer, and one like it for the verifier
+# (change the name). Apply into a namespace of its own. The NetworkPolicy keeps the node's instance
+# metadata away from the agent; check that your cluster enforces NetworkPolicy.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: vibesys-worker
+  labels: {app: vibesys-worker}
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 14400
+  automountServiceAccountToken: false
+  nodeSelector: {node.kubernetes.io/instance-type: trn2.3xlarge}
+  tolerations: [{key: aws.amazon.com/neuron, operator: Exists, effect: NoSchedule}]
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+  volumes:
+  - {name: home, emptyDir: {}}
+  # The task's harness passes its inputs to four processes through shared memory.
+  - {name: shm, emptyDir: {medium: Memory, sizeLimit: 4Gi}}
+  containers:
+  - name: worker
+    # Replace with the image built by build.sh, by digest.
+    image: public.ecr.aws/neuron/torch-neuronx:2.14.3.1-neuronx-py314-sdk2.34.0-ubuntu26.04@sha256:b348b5ff5df62eba946f671e7ffd298fd0fd5ae34862529208854aeb4b5a12a8
+    command: ["sleep", "infinity"]
+    env: [{name: HOME, value: /home/vibesys}]
+    securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+    resources: {limits: {aws.amazon.com/neuron: "1"}, requests: {cpu: "6", memory: 24Gi}}
+    volumeMounts:
+    - {name: home, mountPath: /home/vibesys}
+    - {name: shm, mountPath: /dev/shm}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: vibesys-worker}
+spec:
+  podSelector: {matchLabels: {app: vibesys-worker}}
+  policyTypes: [Ingress, Egress]
+  egress:
+  - ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+  - ports: [{protocol: TCP, port: 443}]
+    to: [{ipBlock: {cidr: 0.0.0.0/0, except: [169.254.0.0/16, 10.0.0.0/8]}}]
