@@ -89,6 +89,16 @@ The optimizer run installed the tools at Pod start with `setup.sh`; the verifier
 the `Dockerfile`, with the current `verify.py` copied in (the one baked into that image predates
 `--baseline` and `--best`). Neuron driver 2.32.6.0, kernel 6.18.65-130.183.amzn2023.
 
+## The patch to vibesys-cli
+
+`patches/0001-neuron-idle-baseline.patch`, applied by `setup.sh` to the pinned vibesys commit
+`4be2b9c` (MIT license, kept). It changes one file of the CLI's Neuron busy check
+(`cli/internal/resource/neuron/devices.go`, plus a test): what each physical core holds when the daemon
+starts, up to one 4096-byte page, is treated as idle. Without it, driver 2.32.6.0 makes the CLI refuse
+every benchmark. It changes no model, operator or kernel. Tracked in
+[#58](https://github.com/littlemex/awsome-aws-neuron/issues/58); delete it and move the pin once
+upstream handles this. **The results below were measured before this patch existed.**
+
 ## Things that stop a run
 
 - **`unknown key "placements.trn.resources.neuron"`**: the released `vibesys-cli` 0.3.0 has no Neuron

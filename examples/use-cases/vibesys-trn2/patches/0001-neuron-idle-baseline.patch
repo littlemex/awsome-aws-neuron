@@ -1,0 +1,153 @@
+From 7913597a358388074250748862be95579f43eca2 Mon Sep 17 00:00:00 2001
+From: littlemex <85512758+littlemex@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 15:52:59 +0000
+Subject: [PATCH] fix(cli): do not take a driver's idle page per core for a
+ holder of Neuron cores
+
+Driver 2.32.6.0 on a trn2.3xlarge reports 4096 bytes in device_mem/total on every physical core of
+an idle device, so the busy check refused every job given the whole device. What each core holds when
+the daemon starts, up to one page, is now its idle value, and a core counts as held only above it.
+---
+ cli/internal/resource/neuron/devices.go | 78 +++++++++++++++++++++++--
+ 1 file changed, 74 insertions(+), 4 deletions(-)
+
+diff --git a/cli/internal/resource/neuron/devices.go b/cli/internal/resource/neuron/devices.go
+index fb902d10e..07d356e73 100644
+--- a/cli/internal/resource/neuron/devices.go
++++ b/cli/internal/resource/neuron/devices.go
+@@ -1,7 +1,10 @@
+ package neuron
+ 
+ import (
++	"os"
++	"path/filepath"
+ 	"strconv"
++	"strings"
+ 
+ 	"github.com/uw-syfi/vibesys/cli/internal/core"
+ 	"github.com/uw-syfi/vibesys/cli/internal/resource"
+@@ -40,12 +43,21 @@ const Sysfs = "/sys/class/neuron_device"
+ // held core refuses; for a job given part of one it refuses only what the count proves, and a
+ // process that holds exactly the job's own cores is found by the job's runtime instead ("Logical
+ // Neuron Core(s) not available"). A check that cannot read sysfs fails, since then nothing is known.
++//
++// Some drivers report a page on every physical core of an idle device (2.32.6.0 on a trn2.3xlarge:
++// 4096 bytes on all eight, with no runtime open). The third field of a device's argument, when
++// present, is what each core held when the daemon started, and a core counts as held only above it.
+ const BusyScript = `root=$1
+ per=$2
+ shift 2
+ for spec in "$@"; do
+   dev=${spec%%:*}
+-  others=${spec#*:}
++  rest=${spec#*:}
++  others=${rest%%:*}
++  base=""
++  case "$rest" in
++    *:*) base=${rest#*:} ;;
++  esac
+   dir=$root/neuron$dev
+   physical=$(cat "$dir/core_count" 2>/dev/null)
+   if [ -z "$physical" ]; then
+@@ -66,7 +78,15 @@ for spec in "$@"; do
+         exit 1
+         ;;
+     esac
+-    if [ "$v" -gt 0 ]; then
++    idle=0
++    if [ -n "$base" ]; then
++      idle=${base%%,*}
++      case "$base" in
++        *,*) base=${base#*,} ;;
++        *) base="" ;;
++      esac
++    fi
++    if [ "$v" -gt "$idle" ]; then
+       held="$held neuron_core$c=$v"
+       n=$((n + 1))
+     fi
+@@ -98,6 +118,46 @@ type DevicesConfig struct {
+ 	// CoresPerDevice is how many logical NeuronCores each device has, which says the device of each
+ 	// core. Size is a whole number of devices of it.
+ 	CoresPerDevice int
++	// Sysfs is read once for what each physical core holds while idle; empty is the driver's (Sysfs).
++	Sysfs string
++}
++
++// maxIdleBytes bounds what a core may hold at daemon start and still be taken for idle: one page. A
++// runtime holds megabytes, so a daemon started while another process uses the device learns nothing.
++const maxIdleBytes = 4096
++
++// idleBaseline is, per device, the comma-separated bytes each physical core holds now, "" for a
++// device where every core reads 0 or cannot be read.
++func idleBaseline(root string, devices int) []string {
++	out := make([]string, devices)
++	for dev := range out {
++		dir := filepath.Join(root, "neuron"+strconv.Itoa(dev))
++		cores, err := readInt(filepath.Join(dir, "core_count"))
++		if err != nil {
++			continue
++		}
++		values, any := make([]string, cores), false
++		for c := range values {
++			v, err := readInt(filepath.Join(dir, "neuron_core"+strconv.Itoa(c), "stats", "memory_usage", "device_mem", "total"))
++			if err != nil || v < 0 || v > maxIdleBytes {
++				v = 0
++			}
++			any = any || v > 0
++			values[c] = strconv.Itoa(v)
++		}
++		if any {
++			out[dev] = strings.Join(values, ",")
++		}
++	}
++	return out
++}
++
++func readInt(path string) (int, error) {
++	b, err := os.ReadFile(path)
++	if err != nil {
++		return 0, err
++	}
++	return strconv.Atoi(strings.TrimSpace(string(b)))
+ }
+ 
+ // NeuronDevices gives a job a contiguous range of the machine's logical NeuronCores. Create it with
+@@ -110,6 +170,7 @@ type NeuronDevices struct {
+ 	id      core.PoolID
+ 	size    core.GPUCount
+ 	perChip int
++	idle    []string
+ }
+ 
+ var _ resource.Devices = (*NeuronDevices)(nil)
+@@ -127,7 +188,12 @@ func NewDevices(cfg DevicesConfig) (*NeuronDevices, error) {
+ 	case cfg.Size.Int()%cfg.CoresPerDevice != 0:
+ 		return nil, invalid("count = %d is not a whole number of devices of %d NeuronCores (cores_per_device)", cfg.Size.Int(), cfg.CoresPerDevice)
+ 	}
+-	return &NeuronDevices{id: id, size: cfg.Size, perChip: cfg.CoresPerDevice}, nil
++	root := cfg.Sysfs
++	if root == "" {
++		root = Sysfs
++	}
++	return &NeuronDevices{id: id, size: cfg.Size, perChip: cfg.CoresPerDevice,
++		idle: idleBaseline(root, cfg.Size.Int()/cfg.CoresPerDevice)}, nil
+ }
+ 
+ // Kind implements resource.Devices.
+@@ -180,7 +246,11 @@ func (d *NeuronDevices) Check(g core.DeviceGroup) ([]string, error) {
+ 				given++
+ 			}
+ 		}
+-		argv = append(argv, strconv.Itoa(dev)+":"+strconv.Itoa(d.perChip-given))
++		spec := strconv.Itoa(dev) + ":" + strconv.Itoa(d.perChip-given)
++		if d.idle[dev] != "" {
++			spec += ":" + d.idle[dev]
++		}
++		argv = append(argv, spec)
+ 	}
+ 	return argv, nil
+ }
+-- 
+2.43.0
+
