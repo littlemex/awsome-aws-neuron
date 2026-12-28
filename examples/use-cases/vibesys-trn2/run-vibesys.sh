@@ -13,6 +13,12 @@ export PATH="$PREFIX/bin:/opt/aws/neuron/bin:$PATH" VIBESYS_CLI="$PREFIX/bin/vib
 export ANTHROPIC_MODEL="$MODEL" ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL" ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL"
 export ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL" CLAUDE_CODE_SUBAGENT_MODEL="$MODEL"
 export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+# Without this, `claude -p` stops background subagents 10 minutes after the lead's last turn, which
+# ends a run whose workers take longer.
+export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
+# Some gateways cache nothing for requests that use Claude Code's mid-conversation system messages
+# (every turn is then billed in full). Set to 0 if yours does.
+export CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=${CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS:-1}
 mkdir -p "$OUT" "$HOME/.config/vibesys"
 
 neuron-ls | tee "$OUT/neuron-ls.txt"
@@ -46,8 +52,8 @@ claude plugin install vibesys-kernels-trainium@vibesys
 cd "$WORK"
 date -u +%FT%TZ > "$OUT/started"
 set +e
-claude -p "/vibesys:optimize $TASK --megakernel-divide-and-conquer --budget time $BUDGET --fanout $FANOUT" \
-  --dangerously-skip-permissions --verbose --output-format stream-json < /dev/null > "$OUT/claude.jsonl" 2> "$OUT/claude.stderr"
+timeout "${HARD_LIMIT:-150m}" claude -p "/vibesys:optimize $TASK --megakernel-divide-and-conquer --budget time $BUDGET --fanout $FANOUT" \
+  --dangerously-skip-permissions --max-budget-usd "${MAX_USD:-200}" --verbose --output-format stream-json < /dev/null > "$OUT/claude.jsonl" 2> "$OUT/claude.stderr"
 echo $? > "$OUT/claude.exit"
 set -e
 date -u +%FT%TZ > "$OUT/finished"
