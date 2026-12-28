@@ -99,6 +99,15 @@ every benchmark. It changes no model, operator or kernel. Tracked in
 [#58](https://github.com/littlemex/awsome-aws-neuron/issues/58); delete it and move the pin once
 upstream handles this. **The results below were measured before this patch existed.**
 
+## A second task: merlin's Ergo prefill kernel
+
+`tasks/merlin-ergo-moe-prefill/` with `Dockerfile.merlin` turns
+[uw-syfi/merlin#151](https://github.com/uw-syfi/merlin/issues/151) into a VibeSys task on one
+NeuronCore: the check compares the kernel's output planes bit for bit with the pristine ones, the metric is
+candidate time over pristine time, and `verify_merlin.py` re-measures twelve configurations in a new Pod.
+Run it with `SOURCE=/opt/merlin-base TASK=ergo-moe-prefill-1chip MODE_FLAGS= run-vibesys.sh`. The kernel
+it produced belongs to merlin and is not kept here.
+
 ## Things that stop a run
 
 - **`unknown key "placements.trn.resources.neuron"`**: the released `vibesys-cli` 0.3.0 has no Neuron
