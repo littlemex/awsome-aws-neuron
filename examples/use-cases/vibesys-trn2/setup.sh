@@ -10,6 +10,9 @@ GO_SHA256=2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613
 VIBESYS_COMMIT=4be2b9c9011ec1096f40728358ba5cd576ed8098
 
 mkdir -p "$PREFIX/bin"
+# Unpacked with Python: the tar of newer distributions uses a system call that older container
+# builders refuse ("Cannot open: Function not implemented").
+untar() { python3 -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(filter="tar")' "$1"; }
 work=$(mktemp -d)
 cd "$work"
 curl -fsSL -o claude.tgz "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-$CLAUDE_VERSION.tgz"
@@ -18,7 +21,7 @@ import base64, hashlib, sys
 got = base64.b64encode(hashlib.sha512(open("claude.tgz", "rb").read()).digest()).decode()
 sys.exit(0 if got == "$CLAUDE_SHA512" else "claude tarball checksum mismatch")
 PY
-tar xzf claude.tgz
+untar claude.tgz
 install -m 0755 package/claude "$PREFIX/bin/claude"
 
 if [ ! -d "$PREFIX/vibesys" ]; then
@@ -31,7 +34,7 @@ fi
 # https://github.com/uw-syfi/vibesys/issues/4381
 curl -fsSL -o go.tgz "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz"
 echo "$GO_SHA256  go.tgz" | sha256sum -c
-tar xzf go.tgz
+untar go.tgz
 (cd "$PREFIX/vibesys/cli" && CGO_ENABLED=0 GOTOOLCHAIN=local GOPATH="$work/gopath" GOCACHE="$work/gocache" \
   "$work/go/bin/go" build -modcacherw -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$CLI_VERSION" \
   -o "$PREFIX/bin/vibesys-cli" ./cmd/vibesys-cli)
