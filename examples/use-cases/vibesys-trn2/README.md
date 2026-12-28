@@ -83,10 +83,11 @@ caching.
 
 | Date | Neuron SDK | Instance | Orchestrator | Verified in | Claude Code | vibesys | Result |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-12-28 | 2.34.0 | trn2.3xlarge, 1 node, Spot | Amazon EKS 1.36 | PR_REF | 2.1.304 | `4be2b9c` (CLI built from source) | 7.552 ms to 3.832 ms |
+| 2026-12-28 | 2.34.0 | trn2.3xlarge, 1 node, Spot | Amazon EKS 1.36 | #57 | 2.1.304 | `4be2b9c` (CLI built from source) | 7.552 ms to 3.832 ms |
 
 The optimizer run installed the tools at Pod start with `setup.sh`; the verifier ran the image built from
-the `Dockerfile`. Neuron driver 2.32.6.0, kernel 6.18.65-130.183.amzn2023.
+the `Dockerfile`, with the current `verify.py` copied in (the one baked into that image predates
+`--baseline` and `--best`). Neuron driver 2.32.6.0, kernel 6.18.65-130.183.amzn2023.
 
 ## Things that stop a run
 
