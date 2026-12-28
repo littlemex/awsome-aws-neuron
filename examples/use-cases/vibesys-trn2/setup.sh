@@ -27,7 +27,8 @@ if [ ! -d "$PREFIX/vibesys" ]; then
   git -C "$PREFIX/vibesys" checkout -q FETCH_HEAD
 fi
 # The released vibesys-cli 0.3.0 has no Neuron placements (the change is newer than the release), so
-# build the CLI from the pinned source.
+# build the CLI from the pinned source. Replace with a released CLI once one has them:
+# https://github.com/uw-syfi/vibesys/issues/4381
 curl -fsSL -o go.tgz "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz"
 echo "$GO_SHA256  go.tgz" | sha256sum -c
 tar xzf go.tgz
