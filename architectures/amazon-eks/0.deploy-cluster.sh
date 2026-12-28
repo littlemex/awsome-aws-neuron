@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deploys the VPC and the EKS cluster from awslabs/awsome-distributed-ai's amazon-eks templates, fetched at a
 # pinned commit and checked against pinned SHA-256 digests, as two stacks. Nothing in them is Neuron specific;
-# the Neuron node groups are added afterwards by 1.add-neuron-nodegroup.sh.
+# the Neuron node groups are added afterwards by 1.add-neuron-nodegroup.sh. After the check,
+# assets/harden-eks-cluster.py turns on NetworkPolicy and limits the system nodes' instance metadata to one hop.
 #
 #   export AWS_REGION=ap-southeast-4 CLUSTER_NAME=neuron-eks NODE_AZ=ap-southeast-4c
 #   ./0.deploy-cluster.sh
@@ -18,6 +19,7 @@ for pair in $PINNED; do
   curl -fsSL "https://raw.githubusercontent.com/awslabs/awsome-distributed-ai/$UPSTREAM_COMMIT/architectures/amazon-eks/assets/$f" -o "$WORK/$f"
   [ "$(sha256 "$WORK/$f")" = "$want" ] || { echo "[ERROR] $f does not match the pinned digest" >&2; exit 1; }
 done
+python3 "$(dirname "$0")/assets/harden-eks-cluster.py" "$WORK/eks-cluster.yaml"
 
 SECOND_AZ=${SECOND_AZ:-$(aws ec2 describe-availability-zones --region "$AWS_REGION" --query "AvailabilityZones[?ZoneName!='$NODE_AZ'] | [0].ZoneName" --output text)}
 aws cloudformation deploy --region "$AWS_REGION" --stack-name "$CLUSTER_NAME-vpc" \
