@@ -1,0 +1,25 @@
+version = "0.1"
+backends = ["trainium"]
+
+[agent]
+domain = "kernel-writing"
+
+[accuracy]
+command = ["python", "/opt/vibesys-trn2/merlin-ergo-moe-prefill/check.py"]
+timeout_seconds = 3600
+
+[benchmark]
+command = ["python", "/opt/vibesys-trn2/merlin-ergo-moe-prefill/bench_ratio.py"]
+timeout_seconds = 3000
+
+[benchmark.result]
+json_argument = "--output-json"
+metric = "time_ratio"
+
+[catalogue]
+domain = "kernel-writing"
+
+[catalogue.hardware]
+accelerator = "AWS Trainium2"
+count = 1
+vendor = "aws"

@@ -8,7 +8,11 @@ BUDGET=${BUDGET:-75m}
 FANOUT=${FANOUT:-3}
 MODEL=${MODEL:-claude-opus-5-5}
 OUT=${OUT:-$HOME/out}
-WORK=${WORK:-$HOME/megakernels}
+WORK=${WORK:-$HOME/work}
+# The repository the run works on a copy of: the bundled megakernel examples, or a checkout that
+# holds its own .vibesys/tasks.
+SOURCE=${SOURCE:-$PREFIX/vibesys/examples/kernels/megakernels}
+MODE_FLAGS=${MODE_FLAGS---megakernel-divide-and-conquer}
 export PATH="$PREFIX/bin:/opt/aws/neuron/bin:$PATH" VIBESYS_CLI="$PREFIX/bin/vibesys-cli"
 export ANTHROPIC_MODEL="$MODEL" ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL" ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL"
 export ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL" CLAUDE_CODE_SUBAGENT_MODEL="$MODEL"
@@ -36,8 +40,10 @@ count = 4
 cores_per_device = 4
 TOML
 
-if [ ! -d "$WORK/.git" ]; then
-  cp -r "$PREFIX/vibesys/examples/kernels/megakernels" "$WORK"
+if [ ! -d "$WORK/.git" ] && [ -d "$SOURCE/.git" ]; then
+  cp -r "$SOURCE" "$WORK"
+elif [ ! -d "$WORK/.git" ]; then
+  cp -r "$SOURCE" "$WORK"
   git -C "$WORK" init -q -b main
   git -C "$WORK" -c user.name=vibesys -c user.email=vibesys@example.invalid add -A
   git -C "$WORK" -c user.name=vibesys -c user.email=vibesys@example.invalid commit -qm "megakernel example tasks"
@@ -52,7 +58,7 @@ claude plugin install vibesys-kernels-trainium@vibesys
 cd "$WORK"
 date -u +%FT%TZ > "$OUT/started"
 set +e
-timeout "${HARD_LIMIT:-150m}" claude -p "/vibesys:optimize $TASK --megakernel-divide-and-conquer --budget time $BUDGET --fanout $FANOUT" \
+timeout "${HARD_LIMIT:-150m}" claude -p "/vibesys:optimize $TASK $MODE_FLAGS --budget time $BUDGET --fanout $FANOUT" \
   --dangerously-skip-permissions --max-budget-usd "${MAX_USD:-200}" --verbose --output-format stream-json < /dev/null > "$OUT/claude.jsonl" 2> "$OUT/claude.stderr"
 echo $? > "$OUT/claude.exit"
 set -e
