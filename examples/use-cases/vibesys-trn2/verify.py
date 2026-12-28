@@ -75,6 +75,8 @@ def main():
     p.add_argument("--task", default="dense-qwen3-0.6b-trn2")
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--best", help="commit to measure instead of the result branch's tip")
+    p.add_argument("--baseline", help="commit to compare with, instead of the oldest that passes")
     a = p.parse_args()
     workload, _, hw = a.task.rpartition("-")
     directory = f"{hw}/{workload}"
@@ -82,8 +84,13 @@ def main():
     subprocess.run(["git", "clone", "-q", "--mirror", a.bundle, str(repo / "r")], check=True)
     repo = repo / "r"
     branch = f"refs/heads/vibesys/result/{a.task}"
-    commits = git(repo, "log", "--reverse", "--format=%H", branch, "--", directory).split()
-    report = {"task": a.task, "best": git(repo, "rev-parse", branch).strip(), "runs": a.runs}
+    def resolve(ref):
+        return git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
+
+    report = {"task": a.task, "best": resolve(a.best or branch), "runs": a.runs,
+              "named_by_hand": bool(a.best or a.baseline)}
+    commits = [resolve(a.baseline)] if a.baseline else \
+        git(repo, "log", "--reverse", "--format=%H", report["best"], "--", directory).split()
 
     best = tree_with(a.tasks, candidate_files(repo, report["best"], directory), directory)
     report["candidate_sha256"] = {
