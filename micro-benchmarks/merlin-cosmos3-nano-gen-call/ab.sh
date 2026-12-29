@@ -47,5 +47,14 @@ for r in $(seq 1 "$ROUNDS"); do
       --model "$W/model" --fixtures "$W/fx" --names "$CALLS" --reps "$REPS" --out "$W/res/r$r-$side/times.json" --outs "$W/res/r$r-$side"
   done
 done
+if [ "$DECODE" = 1 ]; then # only the head: a merlin without neuron/vae.py decodes on the CPU, which decode_ref.py times
+  mkdir -p dec
+  python "$S/decode_ref.py" "$W/model" "$W/head/$DECODE_IMAGE" "$W/dec/ref.pt"
+  for r in $(seq 1 "$DECODE_ROUNDS"); do
+    echo "[ab] decode round $r"
+    env ${HEAD_FLAGS//,/ } PYTHONPATH="$W/head" NEURON_LIBTORCH_CACHE_ROOT="$W/cache-head" \
+      python "$S/decode_bench.py" "$W/model" "$W/dec/ref.pt" "$W/dec/r$r" 3
+  done
+fi
 python "$S/result.py" --work "$W" --rounds "$ROUNDS" --base "$base_sha" --head "$head_sha" --out "$W/result.json"
 python "$S/result_line.py" "$W/result.json" "$S"

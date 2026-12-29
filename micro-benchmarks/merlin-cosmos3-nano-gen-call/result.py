@@ -52,11 +52,25 @@ def main():
         "head_agrees_with_base_on_every_timed_call": all(c["head_rel_base"] <= 2.5 * c["base_rel_fp32"] for c in calls),
         "ranks_hold_identical_states": ranks,
     }
+    extra = {}
+    if os.environ.get("DECODE") == "1":
+        ref, cpu = load(w / "dec" / "ref.pt"), json.loads((w / "dec" / "ref.pt.json").read_text())
+        n = int(os.environ["DECODE_ROUNDS"])
+        rows = [json.loads((w / "dec" / f"r{r}.json").read_text()) for r in range(1, n + 1)]
+        errs = [rel(load(w / "dec" / f"r{r}.pt"), ref["fp32"]) for r in range(1, n + 1)]
+        med = [statistics.median(r["seconds"]) for r in rows]
+        extra["decode"] = dict(
+            what="VAE decode of one 832 x 480 clip of 93 frames; CPU: diffusers in BF16, one run; device: head, median of the per-round medians",
+            cpu_s=round(cpu["cpu_s"], 1), cpu_threads=cpu["cpu_threads"], head_s=round(statistics.median(med), 2),
+            head_range_s=[round(min(med), 2), round(max(med), 2)], cpu_rel_fp32=round(rel(ref["cpu"], ref["fp32"]), 5),
+            head_rel_fp32=round(max(errs), 5))
+        checks["decode_error_vs_fp32_at_most_0.01"] = max(errs) <= 0.01
+        checks["decode_every_timed_clip_complete"] = all(r["timed_outputs_ok"] and r["frames"] == cpu["frames"] == 93 for r in rows)
     Path(a.out).write_text(json.dumps(dict(
         merlin_base=a.base, merlin_head=a.head, base_flags=os.environ.get("BASE_FLAGS", ""),
         head_flags=os.environ.get("HEAD_FLAGS", ""), rounds=a.rounds, reps=int(os.environ["REPS"]),
         timing="wall clock of one transformer call on rank 0, prompt K/V cached; median of the per-round medians",
-        calls=calls, checks=checks), indent=1))
+        calls=calls, **extra, checks=checks), indent=1))
 
 
 if __name__ == "__main__":

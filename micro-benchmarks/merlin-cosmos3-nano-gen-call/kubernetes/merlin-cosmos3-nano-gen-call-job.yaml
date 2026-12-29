@@ -53,6 +53,12 @@ spec:
               value: "5"
             - name: REPS
               value: "10"
+            - name: DECODE
+              value: "0"
+            - name: DECODE_ROUNDS
+              value: "3"
+            - name: DECODE_IMAGE
+              value: "merlin/serving/cosmos3_nano/docs/t2i256_diffusers_fp32_trn2.png"
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
