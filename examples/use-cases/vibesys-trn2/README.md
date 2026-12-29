@@ -89,6 +89,21 @@ The optimizer run installed the tools at Pod start with `setup.sh`; the verifier
 the `Dockerfile`, with the current `verify.py` copied in (the one baked into that image predates
 `--baseline` and `--best`). Neuron driver 2.32.6.0, kernel 6.18.65-130.183.amzn2023.
 
+## Images
+
+`setup.sh` pins Claude Code 2.1.348. Claude Opus 5.6 refuses clients older than 2.1.323 (`Claude Code 2.1.304 does not
+support this model`), so the images built before 2026-12-29 run only older models. The verified run above used 2.1.304.
+The builds of the current files, as pushed to our private registry (yours will have another digest: the build is not
+reproducible bit for bit):
+
+| Built from | Claude Code | Digest |
+| --- | --- | --- |
+| `Dockerfile` | 2.1.348 | `sha256:530f141cae8a0132ecf57caadf4c206c400178ac9d0a0054d0f86c77367be129` |
+| `Dockerfile.merlin` | 2.1.348 | `sha256:571a16e3e08aa1c76b8539cfb1095c075cfac6e4d262dac0f87151e1680ccbcc` |
+
+Built 2026-12-29 with AWS CodeBuild from commit `a991dd0`; the build itself runs `claude --version` and
+`vibesys-cli --version`. **No optimizer run has used these two images yet**: treat them as built, not verified.
+
 ## The patch to vibesys-cli
 
 `patches/0001-neuron-idle-baseline.patch`, applied by `setup.sh` to the pinned vibesys commit
@@ -122,6 +137,9 @@ it produced belongs to merlin and is not kept here.
   `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`.
 - **`/dev/neuron0 is in use ... held by no process neuron-ls can see`**: see the limits above; benchmark
   jobs are refused on this driver with the CLI as built here.
+- **`Claude Code ... does not support this model; version ... or newer is required`** (HTTP 400 on the first real call,
+  while a plain `curl` to the same endpoint works): the client is too old for the model. Raise `CLAUDE_VERSION` and
+  `CLAUDE_SHA512` in `setup.sh`.
 - **A headless agent exits 0 having done nothing**: the script fails unless the result branch exists.
 
 ## Limits
