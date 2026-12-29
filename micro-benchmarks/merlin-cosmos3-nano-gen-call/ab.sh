@@ -32,7 +32,7 @@ for name in ${CALLS//,/ }; do
     t2v480_93) size="--height 480 --width 832 --frames 93" ;;
     *) echo "[ERROR] unknown call $name" >&2; exit 1 ;;
   esac
-  PYTHONPATH=$W/base python -m merlin.serving.cosmos3_nano.bench.capture --model model --out "fx/$name.pt" $size
+  PYTHONPATH=$W/base python -m merlin.serving.cosmos3_nano.bench.capture --model "$W/model" --out "fx/$name.pt" $size
 done
 PYTHONPATH=$W/base python "$S/gold.py" model fx "$CALLS"
 for r in $(seq 1 "$ROUNDS"); do
@@ -44,7 +44,7 @@ for r in $(seq 1 "$ROUNDS"); do
     mkdir -p "res/r$r-$side"
     echo "[ab] round $r $side ${flags:-(no flags)}"
     env ${flags//,/ } PYTHONPATH="$W/$side" NEURON_LIBTORCH_CACHE_ROOT="$W/cache-$side" python "$S/bench.py" \
-      --model model --fixtures fx --names "$CALLS" --reps "$REPS" --out "$W/res/r$r-$side/times.json" --outs "$W/res/r$r-$side"
+      --model "$W/model" --fixtures "$W/fx" --names "$CALLS" --reps "$REPS" --out "$W/res/r$r-$side/times.json" --outs "$W/res/r$r-$side"
   done
 done
 python "$S/result.py" --work "$W" --rounds "$ROUNDS" --base "$base_sha" --head "$head_sha" --out "$W/result.json"
