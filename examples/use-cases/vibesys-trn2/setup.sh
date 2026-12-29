@@ -2,8 +2,9 @@
 # Install the pinned Claude Code, vibesys-cli and vibesys source under $PREFIX. Needs curl, git, tar.
 set -euo pipefail
 PREFIX=${PREFIX:-$HOME/vibesys-trn2}
-CLAUDE_VERSION=2.1.304
-CLAUDE_SHA512=yZ/zZk3y7e0zbkMs740y9Z+bs40MmWApwM9qHQ8Adis01SycQlyaZnHYhB/+UOeFJcL+hzbiIGCIyuTKyL2U7Q==
+# Newer models refuse older clients: Claude Opus 5.6 needs 2.1.323 or newer.
+CLAUDE_VERSION=2.1.348
+CLAUDE_SHA512=Iv4CYqkqq2qW5HaucNXZxc+iww//KiZqpgjoKRm/uT4NcXxSGJAdCUE5t2MCar7K9L5N+UuRb3G+L3Awvea9qQ==
 CLI_VERSION=0.3.1-neuron.4be2b9c.idle1
 GO_VERSION=1.25.0
 GO_SHA256=2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613
