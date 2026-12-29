@@ -1,0 +1,83 @@
+# A/B timing of merlin's Cosmos3-Nano gen call at two merlin commits on one trn2.3xlarge. The scripts come from the
+# ConfigMap merlin-cosmos3-nano-gen-call-scripts, which run.sh creates; merlin and the checkpoint (33 GB) go to the
+# pod's scratch volume.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: merlin-cosmos3-nano-gen-call
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 14400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: merlin-cosmos3-nano-gen-call
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bench
+          image: public.ecr.aws/neuron/pytorch-inference-vllm-neuronx@sha256:b9a9015b75a0fe6a2e46cce4c355f032979f507054ba33716e10b945d971e49b
+          command: ["bash", "/opt/bench/ab.sh"]
+          env:
+            - name: HOME
+              value: /work
+            - name: MERLIN_REPO
+              value: "https://github.com/uw-syfi/merlin.git"
+            - name: MERLIN_BASE
+              value: ""
+            - name: MERLIN_HEAD_REPO
+              value: ""
+            - name: MERLIN_HEAD
+              value: ""
+            - name: BASE_FLAGS
+              value: ""
+            - name: HEAD_FLAGS
+              value: ""
+            - name: MODEL_REVISION
+              value: "2cb71cf6eccc2a8146b1fe1de958835cdb6266d1"
+            - name: CALLS
+              value: "t2i256,t2i480,t2v480_93"
+            - name: ROUNDS
+              value: "5"
+            - name: REPS
+              value: "10"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "8"
+              memory: 80Gi
+            limits:
+              aws.amazon.com/neuron: 1
+          volumeMounts:
+            - name: scripts
+              mountPath: /opt/bench
+            - name: work
+              mountPath: /work
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: scripts
+          configMap:
+            name: merlin-cosmos3-nano-gen-call-scripts
+        - name: work
+          emptyDir:
+            sizeLimit: 100Gi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi

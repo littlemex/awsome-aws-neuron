@@ -20,6 +20,8 @@ Environment:
   KUBE_CONTEXT   kubectl context (default: the current context)
   NAMESPACE      namespace (default: the context's namespace)
   RESULT_DIR     where the result and the logs are written (default: ~/awsome-aws-neuron-results)
+  NODE_SELECTOR  key=value: run the Jobs only on nodes with this label, and tolerate a taint with the same key (for a
+                 node group that is reserved for one purpose)
   KEEP=1         keep the manifest's objects and the ConfigMap afterwards
   ALLOW_DIRTY=1  run even when the example or examples/common has uncommitted changes (tree_clean is then false)
   and any variable an example's run.sh passes with --pass-env or --placeholder
@@ -112,6 +114,20 @@ def manifest_objects(manifest: str) -> list:
     return objects
 
 
+def place(manifest: str, selector: str) -> str:
+    """Pins the pods of every Job to nodes with the label key=value, and tolerates a taint with the same key."""
+    key, _, value = selector.partition("=")
+    if not key or not value:
+        raise RuntimeError(f"NODE_SELECTOR must be key=value, got {selector!r}")
+    objects = manifest_objects(manifest)
+    for o in objects:
+        if o["kind"] == "Job":
+            spec = o["spec"]["template"]["spec"]
+            spec.setdefault("nodeSelector", {})[key] = value
+            spec.setdefault("tolerations", []).append({"key": key, "operator": "Exists"})
+    return "\n---\n".join(json.dumps(o) for o in objects)
+
+
 def job_state(job: str) -> str:
     """Complete, Failed, or "" while the Job runs (or the API does not answer)."""
     for c in kubectl_json("get", "job", job).get("status", {}).get("conditions", []):
@@ -194,6 +210,8 @@ def run() -> None:
     for name in a.pass_env:
         if os.environ.get(name):
             manifest = set_env(manifest, name, os.environ[name])
+    if os.environ.get("NODE_SELECTOR"):
+        manifest = place(manifest, os.environ["NODE_SELECTOR"])
     objects = [(o["kind"].lower(), o["metadata"]["name"]) for o in manifest_objects(manifest)]
     jobs = [n for k, n in objects if k == "job"]
     job = a.job or (jobs[0] if len(jobs) == 1 else None)

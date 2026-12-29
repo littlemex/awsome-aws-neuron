@@ -7,8 +7,8 @@ no token needed) on one `trn2.3xlarge` chip, TP=4 over the chip's four LNC=2 log
 merlin's own [README](https://github.com/uw-syfi/merlin/blob/main/merlin/serving/cosmos3_nano/README.md) for the
 design, the baselines and the speed-of-light analysis. This example is the smallest path to seeing that stack run
 on real Trainium2 hardware: check out merlin at a pinned commit, place the checkpoint, and run its own documented
-Generator command (`neuron/generate.py`, text-to-image) end to end as an offline smoke test, with `run.sh`
-writing the evidence of the run. It does not stand up a served endpoint and does not exercise the Reasoner
+Generator command (`neuron/generate.py`, text-to-image) end to end as an offline smoke test, on an instance
+(`run.sh`) or on Amazon EKS (`run-eks.sh`), each writing the evidence of the run. It does not stand up a served endpoint and does not exercise the Reasoner
 (text) path, merlin's accuracy parity checks, or its speed-of-light analysis — see merlin's own README for those.
 
 This example only pins a commit of merlin and runs its own, unmodified code: it carries no model definitions, no
@@ -20,9 +20,35 @@ accuracy work on this stack (NKI attention, FP8 weights) happens upstream in mer
 | `run.sh` | Checks the Neuron SDK already on the instance, checks out merlin at the pinned commit, installs its `cosmos3_nano` extras, places the checkpoint, runs `neuron/generate.py`, and writes the result file |
 | `write_result.py` | Collects the evidence of the run (git state of this checkout and of the merlin checkout, the merlin commit that actually ran, package versions, the example's checks) into `cosmos3-nano-result.json`; run with the same Python that ran the example |
 
-## Prerequisites
+| `run-eks.sh` | Runs the same request as a Kubernetes Job on the current `kubectl` context, through [`examples/common/run_example.py`](../../../common/README.md) |
+| `kubernetes/cosmos3-nano-job.yaml` | One pod with one Neuron device, as a non-root user, in the public Neuron SDK 2.33 inference image pinned by digest |
+| `pod.sh`, `setup.sh`, `requirements-eks.txt`, `pod_result.py` | In the pod: install merlin at the pinned commit, download the checkpoint, generate the image, write the checks |
+| `Dockerfile` | Optional: the same image with merlin already installed, for clusters that start this Job often |
 
-- One `trn2.3xlarge` instance (not an EKS node — this example runs directly on the instance), from the AWS Deep
+## Run it on Amazon EKS
+
+You need a cluster with a `trn2.3xlarge` node group that has the Neuron device plugin and the
+`aws.amazon.com/neuron` taint, for example the one [`architectures/amazon-eks`](../../../../architectures/amazon-eks/README.md)
+creates, with about 150 GB of free node disk; outbound HTTPS from the pod to `public.ecr.aws`, GitHub, PyPI and the
+Hugging Face Hub; and Python 3, `git` and `kubectl` where you run the script.
+
+```bash
+export KUBE_CONTEXT=$(kubectl config current-context)
+export RESULT_DIR=$HOME/awsome-aws-neuron-results
+git clone https://github.com/littlemex/awsome-aws-neuron.git
+cd awsome-aws-neuron
+examples/inference/merlin/cosmos3_nano/run-eks.sh
+```
+
+It ends with `$RESULT_DIR/cosmos3-nano-result.json` and exits 0 only when every check passed. `PROMPT` changes the
+prompt. `NODE_SELECTOR=key=value` keeps the Job on nodes with that label. To skip the install in the pod, build the
+`Dockerfile`, push it to a registry the nodes can pull from, and set `COSMOS3_IMAGE=<registry>/<name>@sha256:…`. The
+pod checks the generated PNG and records its size and SHA-256; the file itself goes away with the pod. To keep it, run
+on an instance as below, or mount a volume of yours at `/work/out`.
+
+## Prerequisites (on an instance)
+
+- One `trn2.3xlarge` instance, from the AWS Deep
   Learning AMI Neuron (Ubuntu 24.04), with its **vLLM inference venv**
   (`/opt/aws_neuronx_venv_pytorch_inference_vllm_*`), not its torch_neuronx training venv — merlin's
   `cosmos3_nano` stack never imports `torch_neuronx` at all (confirmed by grep and by a real run); it goes
@@ -47,7 +73,7 @@ accuracy work on this stack (NKI attention, FP8 weights) happens upstream in mer
 - About 500 GB of free disk: the checkpoint is ~32 GB BF16, plus the Neuron compiler's graph cache, which grows
   with every distinct `(kind, shape bucket)` pair compiled.
 
-## Run it
+## Run it on an instance
 
 ```bash
 export VENV_PYTHON=/opt/aws_neuronx_venv_pytorch_inference_vllm_0_32_0_1_4_0/bin/python3   # the vLLM inference venv (see Prerequisites)

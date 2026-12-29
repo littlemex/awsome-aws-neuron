@@ -1,0 +1,68 @@
+# One text-to-image request of merlin's Cosmos3-Nano on one trn2.3xlarge. The scripts come from the ConfigMap
+# cosmos3-nano-scripts, which run-eks.sh creates; merlin and the checkpoint (33 GB) go to the pod's scratch volume.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cosmos3-nano
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 5400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cosmos3-nano
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: generate
+          image: COSMOS3_IMAGE  # set by run-eks.sh: the pinned Neuron image, or one built from ../Dockerfile
+          command: ["bash", "/opt/cosmos3-scripts/pod.sh"]
+          env:
+            - name: HOME
+              value: /work
+            - name: MERLIN_COMMIT
+              value: 305ac2a5529eae006a82f22d624bbcb1d8c5d7f21668a2aeff9a18eb0427648c
+            - name: MODEL_REVISION
+              value: 2cb71cf6eccc2a8146b1fe1de958835cdb6266d1
+            - name: PROMPT
+              value: "A robot arm picks up a red cube from a wooden table, studio lighting."
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "8"
+              memory: 80Gi
+            limits:
+              aws.amazon.com/neuron: 1
+          volumeMounts:
+            - name: scripts
+              mountPath: /opt/cosmos3-scripts
+            - name: work
+              mountPath: /work
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: scripts
+          configMap:
+            name: cosmos3-nano-scripts
+        - name: work
+          emptyDir:
+            sizeLimit: 100Gi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi

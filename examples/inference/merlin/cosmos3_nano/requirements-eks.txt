@@ -1,0 +1,5 @@
+# What merlin's cosmos3_nano path needs on top of the pinned Neuron image, at the versions the verified run used.
+diffusers==0.43.0
+transformers==5.17.0
+accelerate==1.16.0
+psutil==7.2.2
