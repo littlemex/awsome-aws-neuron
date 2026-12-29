@@ -1,0 +1,80 @@
+# One Job on a trn2.3xlarge: an init container runs the VibeSys optimizer headless, then a second container, which
+# the agent never ran in, re-measures what it left. Both are unprivileged and share only the /out volume.
+# Applied by ../run.sh, which fills in IMAGE and mounts the scripts of this directory.
+# The agent reads the model endpoint and its token from the Secret vibesys-model; the verifier gets neither.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vibesys-trn2
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 16200
+  template:
+    metadata:
+      labels: {app: vibesys-trn2}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector: {node.kubernetes.io/instance-type: trn2.3xlarge}
+      tolerations: [{key: aws.amazon.com/neuron, operator: Exists, effect: NoSchedule}]
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      volumes:
+      - {name: scripts, configMap: {name: vibesys-trn2-scripts}}
+      # Replace with a PersistentVolumeClaim to keep checkpoint.bundle when the node goes: run-vibesys.sh resumes from it.
+      - {name: out, emptyDir: {}}
+      - {name: home, emptyDir: {}}
+      - {name: verify-home, emptyDir: {}}
+      # The task's harness passes its inputs to four processes through shared memory.
+      - {name: shm, emptyDir: {medium: Memory, sizeLimit: 4Gi}}
+      initContainers:
+      - name: optimize
+        image: IMAGE
+        # A run that gained nothing still has to reach the verifier, which reports it: the status is recorded, not fatal.
+        command: ["bash", "-c", "bash /scripts/run-vibesys.sh; echo $? > /out/optimize.rc"]
+        env:
+        - {name: HOME, value: /home/vibesys}
+        - {name: OUT, value: /out}
+        - {name: BUDGET, value: "90m"}
+        - {name: HARD_LIMIT, value: "170m"}
+        envFrom:
+        - secretRef: {name: vibesys-model}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        resources: {limits: {aws.amazon.com/neuron: "1"}, requests: {cpu: "6", memory: 24Gi}}
+        volumeMounts:
+        - {name: scripts, mountPath: /scripts, readOnly: true}
+        - {name: out, mountPath: /out}
+        - {name: home, mountPath: /home/vibesys}
+        - {name: shm, mountPath: /dev/shm}
+      containers:
+      - name: verify
+        image: IMAGE
+        command:
+        - bash
+        - -c
+        - |
+          export PATH=$PATH:/opt/aws/neuron/bin
+          python3 /scripts/result.py /out /tmp/result.json; rc=$?
+          python3 /scripts/result_line.py /tmp/result.json /scripts
+          exit $rc
+        env:
+        - {name: HOME, value: /home/vibesys}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        resources: {limits: {aws.amazon.com/neuron: "1"}, requests: {cpu: "6", memory: 24Gi}}
+        volumeMounts:
+        - {name: scripts, mountPath: /scripts, readOnly: true}
+        - {name: out, mountPath: /out}
+        - {name: verify-home, mountPath: /home/vibesys}
+        - {name: shm, mountPath: /dev/shm}
+---
+# The agent runs without permission prompts: keep the node's instance metadata away from it. Your cluster has to
+# enforce NetworkPolicy for this to do anything.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: vibesys-trn2}
+spec:
+  podSelector: {matchLabels: {app: vibesys-trn2}}
+  policyTypes: [Ingress, Egress]
+  egress:
+  - ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+  - ports: [{protocol: TCP, port: 443}]
+    to: [{ipBlock: {cidr: 0.0.0.0/0, except: [169.254.0.0/16, 10.0.0.0/8]}}]

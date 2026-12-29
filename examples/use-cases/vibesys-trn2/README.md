@@ -4,151 +4,151 @@
 optimization loop: a lead agent plans, subagents implement and judge candidates, and `vibesys-cli` runs
 the check and benchmark jobs. This example runs its Trainium2 task `dense-qwen3-0.6b-trn2` (one
 Qwen3-0.6B decode step as a single NKI kernel on the four NeuronCores of a `trn2.3xlarge`; random
-weights, nothing to download) headless in an unprivileged Kubernetes Pod, then re-measures the result
-in a second Pod the agent never touched. See also the [VibeSys blog
-post](https://syfi.cs.washington.edu/blog/2026-11-04-vibesys-trainium/).
+weights, nothing to download) headless in an unprivileged Kubernetes Job, then re-measures the result in
+a container the agent never ran in. See also the
+[VibeSys blog post](https://syfi.cs.washington.edu/blog/2026-11-04-vibesys-trainium/).
 
 ## Prerequisites
 
 - An EKS cluster with a `trn2.3xlarge` node and the Neuron device plugin
-  ([architectures/amazon-eks](../../../architectures/amazon-eks)).
-- Access to a Claude model through an Anthropic-compatible endpoint, and a budget for it. A run of
-  about 90 minutes makes several hundred model calls.
+  ([architectures/amazon-eks](../../../architectures/amazon-eks)), and `kubectl`, `git` and `python3` where you
+  run the commands.
+- Access to a Claude model through an Anthropic-compatible endpoint, and a budget for it. The run in
+  `results/2026-12-29` took 74 minutes of agent time and cost about 71 USD at list price.
 - An image registry the nodes can pull from.
+
+## Run it
+
+```sh
+git clone https://github.com/littlemex/awsome-aws-neuron.git
+cd awsome-aws-neuron/examples/use-cases/vibesys-trn2
+./build.sh <registry>/vibesys-trn2          # prints the image by digest
+kubectl create secret generic vibesys-model \
+  --from-literal=ANTHROPIC_BASE_URL=https://<endpoint> --from-literal=ANTHROPIC_AUTH_TOKEN=<token>
+IMAGE=<registry>/vibesys-trn2@sha256:<digest> ./run.sh
+```
+
+`run.sh` writes `~/awsome-aws-neuron-results/vibesys-trn2-result.json`, the full log, and `vibesys-trn2.bundle`
+with the run's commits (`git clone vibesys-trn2.bundle`). It passes when the run promoted a kernel that passes the
+accuracy check and is faster than the first correct one. Its header lists the variables it reads. Then
+`kubectl delete secret vibesys-model`, and scale the Trainium node group back down.
 
 ## Files
 
 | File | What it does |
 | --- | --- |
-| `build.sh` | 0. Builds the image with `docker buildx` and prints it by digest |
-| `Dockerfile`, `setup.sh` | The image: Neuron SDK base, pinned Claude Code, `vibesys-cli` built from source, the vibesys sources |
-| `worker.yaml` | 1. The Pod (4 GiB of `/dev/shm`, no service account token) and a NetworkPolicy that keeps instance metadata away |
-| `run-vibesys.sh` | 2. Inside the worker Pod: runs `/vibesys:optimize` headless and writes `$OUT` (result branch as a git bundle, log) |
-| `verify.py` | 3. Inside a fresh Pod: re-measures the bundle's best kernel against its first correct one |
+| `run.sh` | Runs the Job and writes the result file through [`examples/common`](../../common/README.md) |
+| `kubernetes/vibesys-job.yaml` | The optimizer (init container), the verifier (a second container), and a NetworkPolicy that keeps instance metadata away |
+| `kubernetes/vibesys-worker-pod.yaml` | A Pod to run the steps by hand, for example the merlin task below |
+| `build.sh`, `Dockerfile`, `setup.sh` | The image: Neuron SDK base, pinned Claude Code, `vibesys-cli` built from source, the vibesys sources |
+| `run-vibesys.sh` | Runs `/vibesys:optimize` headless, checkpoints to `$OUT`, writes the result bundle |
+| `verify.py`, `result.py` | Re-measure the best kernel against the first correct one; turn that into the example's checks |
 
-## Run it
+## The image, the model and checkpoints
 
-```sh
-./build.sh <registry>/vibesys-trn2                     # put the printed digest into worker.yaml
-kubectl apply -f worker.yaml
-kubectl exec -it vibesys-worker -- bash
-  export ANTHROPIC_BASE_URL=... ANTHROPIC_AUTH_TOKEN=...   # in the Pod; never bake it into the image
-  BUDGET=90m /opt/vibesys-trn2/run-vibesys.sh
-kubectl cp vibesys-worker:/home/vibesys/out ./out
-kubectl delete pod vibesys-worker
-```
+- `setup.sh` pins Claude Code 2.1.348. The image says which model that client is run with: the `Dockerfile`'s
+  `CLAUDE_MODEL` argument (default `claude-opus-5-6`), also the label `com.anthropic.claude-code.models`.
+  `run-vibesys.sh` uses it unless `MODEL` is set. Newer models refuse older clients
+  (`Claude Code ... does not support this model; version ... or newer is required`).
+- While the agent works, its commits are bundled into `$OUT/checkpoint.bundle` every 5 minutes, and a new run that
+  finds that file resumes from it. The Job's `$OUT` is an `emptyDir`, which goes with the node: on Spot, replace the
+  `out` volume with a PersistentVolumeClaim.
 
-Then start a second Pod from `worker.yaml` under another name, copy `out/result.bundle` into it and run:
+## Results
 
-```sh
-python3 /opt/vibesys-trn2/verify.py --bundle result.bundle \
-  --tasks /opt/vibesys-trn2/vibesys/examples/kernels/megakernels --out verify.json
-  # add --baseline COMMIT --best COMMIT to measure commits the run did not promote
-```
+`dense-qwen3-0.6b-trn2`, `--megakernel-divide-and-conquer --budget time 90m --fanout 3` (2026-12-29 with a 60m
+budget). `kernel_latency_ms`, median of 5 (min to max), measured by `verify.py` with no agent running,
+alternating between the two kernels. Both pass the accuracy check.
 
-Scale the Trainium node group back down when you are done.
+| Run | First correct kernel | Best kernel | Model |
+| --- | --- | --- | --- |
+| 2026-12-29, promoted by VibeSys | 2.361 (2.289 to 2.406) | **1.830** (1.746 to 1.864) | `claude-opus-5-6` |
+| 2026-12-28, named by hand | 7.552 (7.500 to 7.578) | 3.832 (3.790 to 3.860) | `claude-opus-5-5` |
 
-## Results of one run
-
-`dense-qwen3-0.6b-trn2`, `--megakernel-divide-and-conquer --budget time 90m --fanout 3`, model
-`claude-opus-5-5`, on 2026-12-28. The task starts from a stub.
-
-| Kernel | `kernel_latency_ms`, median of 5 (min to max) |
-| --- | --- |
-| First kernel that passes the check (`8a7afb6`) | 7.552 (7.500 to 7.578) |
-| Best candidate (`80b710f`) | **3.832** (3.790 to 3.860) |
-
-Both were measured by `verify.py` in a new Pod on the same node, with no agent running, alternating
-between the two. Both pass the check (three seeded trials, one NKI kernel call per rank). The numbers,
-the check's details and the hashes of the candidate files are in
-[`results/2026-12-28/`](results/2026-12-28/). The candidate kernel itself is not in this repository
+The two rows are separate runs from the same stub; their "first correct kernel" differs because each agent wrote
+its own. Files: [`results/2026-12-29/`](results/2026-12-29/) (the verifier's JSON and the run's commit list),
+[`results/2026-12-28/`](results/2026-12-28/). The kernels themselves are not in this repository
 (see [docs/model-support-policy.md](../../../docs/model-support-policy.md)).
 
 Read them with these limits:
 
-- **VibeSys itself promoted nothing.** `vibesys-cli` refused every benchmark job because the idle
-  device reports 4096 bytes held on each physical core, so the result branch never moved and no
-  `compare` verdict exists. The two commits above were named by hand from the agent's final report
-  ([`final-report.md`](results/2026-12-28/final-report.md)); the report's own timings are single
-  unofficial readings.
-- **Not a tuned result.** The report puts the floor near 0.41 ms, and the run ended on its time budget.
-- The candidate's `submission.py` was read and `kernel.py` searched for access to the evaluator; none
-  was found. That is not a full review.
-
-The run took 77 minutes and its model calls cost about 36 USD at list price. Earlier attempts that
-stopped on the problems below cost about 50 USD more, 45 of it in one 17-minute run without prompt
-caching.
+- **`run.sh` and `kubernetes/vibesys-job.yaml` have not been run on hardware.** The 2026-12-29 numbers came from the
+  same image and `run-vibesys.sh` and `verify.py`, started as two Kubernetes Jobs (optimizer, then verifier in a fresh
+  Pod) by another scheduler. There is therefore no result file of this example's `run.sh` yet.
+- On 2026-12-28 VibeSys promoted nothing (the driver problem the patch below fixes), so the two commits were named by
+  hand from the agent's [final report](results/2026-12-28/final-report.md). That run used Claude Code 2.1.304.
+- Neither is a tuned result: both runs ended on their time budget.
+- The candidate is Python that the evaluator imports, so it could patch the evaluator in its own process. Read the
+  diff before claiming a speedup.
 
 ## Verified environment
 
-| Date | Neuron SDK | Instance | Orchestrator | Verified in | Claude Code | vibesys | Result |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-12-28 | 2.34.0 | trn2.3xlarge, 1 node, Spot | Amazon EKS 1.36 | #57 | 2.1.304 | `4be2b9c` (CLI built from source) | 7.552 ms to 3.832 ms |
+| Date | Neuron SDK | Instance | Orchestrator | Driver | Claude Code | vibesys | Result | Verified in |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | 2.34.0 | trn2.3xlarge, 1 node, Spot | Amazon EKS 1.36 | 2.32.6.0 | 2.1.348 | `4be2b9c` (CLI built from source) | 2.361 ms to 1.830 ms | `results/2026-12-29/` (not through `run.sh`) |
+| 2026-12-28 | 2.34.0 | trn2.3xlarge, 1 node, Spot | Amazon EKS 1.36 | 2.32.6.0 | 2.1.304 | `4be2b9c` (CLI built from source) | 7.552 ms to 3.832 ms | #57 |
 
-The optimizer run installed the tools at Pod start with `setup.sh`; the verifier ran the image built from
-the `Dockerfile`, with the current `verify.py` copied in (the one baked into that image predates
-`--baseline` and `--best`). Neuron driver 2.32.6.0, kernel 6.18.65-130.183.amzn2023.
+## The patches to vibesys-cli
 
-## Images
+The image builds `vibesys-cli` from the pinned vibesys commit `4be2b9c` (MIT license, kept):
 
-`setup.sh` pins Claude Code 2.1.348. Claude Opus 5.6 refuses clients older than 2.1.323 (`Claude Code 2.1.304 does not
-support this model`), so the images built before 2026-12-29 run only older models. The verified run above used 2.1.304.
-The builds of the current files, as pushed to our private registry (yours will have another digest: the build is not
-reproducible bit for bit):
+- The released `vibesys-cli` 0.3.0 has no Neuron placements (`unknown key "placements.trn.resources.neuron"`):
+  [uw-syfi/vibesys#4381](https://github.com/uw-syfi/vibesys/issues/4381).
+- `patches/0001-neuron-idle-baseline.patch`: driver 2.32.6.0 reports 4096 bytes held on every physical core of an idle
+  device, so the CLI refused every benchmark. The patch treats what each core holds when the daemon starts, up to one
+  such page, as idle. It changes no model, operator or kernel.
+  Upstream: [uw-syfi/vibesys#4382](https://github.com/uw-syfi/vibesys/issues/4382); here:
+  [#58](https://github.com/littlemex/awsome-aws-neuron/issues/58). Delete it and move the pin once upstream handles it.
 
-| Built from | Claude Code | Digest |
-| --- | --- | --- |
-| `Dockerfile` | 2.1.348 | `sha256:530f141cae8a0132ecf57caadf4c206c400178ac9d0a0054d0f86c77367be129` |
-| `Dockerfile.merlin` | 2.1.348 | `sha256:571a16e3e08aa1c76b8539cfb1095c075cfac6e4d262dac0f87151e1680ccbcc` |
-
-Built 2026-12-29 with AWS CodeBuild from commit `a991dd0`; the build itself runs `claude --version` and
-`vibesys-cli --version`. **No optimizer run has used these two images yet**: treat them as built, not verified.
-
-## The patch to vibesys-cli
-
-`patches/0001-neuron-idle-baseline.patch`, applied by `setup.sh` to the pinned vibesys commit
-`4be2b9c` (MIT license, kept). It changes one file of the CLI's Neuron busy check
-(`cli/internal/resource/neuron/devices.go`, plus a test): what each physical core holds when the daemon
-starts, up to one 4096-byte page, is treated as idle. Without it, driver 2.32.6.0 makes the CLI refuse
-every benchmark. It changes no model, operator or kernel. Tracked in
-[#58](https://github.com/littlemex/awsome-aws-neuron/issues/58); delete it and move the pin once
-upstream handles this. **The results below were measured before this patch existed.**
-
-## A second task: merlin's Ergo prefill kernel
+## Second use case: merlin's Ergo prefill kernel
 
 `tasks/merlin-ergo-moe-prefill/` with `Dockerfile.merlin` turns
-[uw-syfi/merlin#151](https://github.com/uw-syfi/merlin/issues/151) into a VibeSys task on one
-NeuronCore: the check compares the kernel's output planes bit for bit with the pristine ones, the metric is
-candidate time over pristine time, and `verify_merlin.py` re-measures twelve configurations in a new Pod.
-Run it with `SOURCE=/opt/merlin-base TASK=ergo-moe-prefill-1chip MODE_FLAGS= run-vibesys.sh`. The kernel
-it produced belongs to merlin and is not kept here.
+[uw-syfi/merlin#151](https://github.com/uw-syfi/merlin/issues/151) into a VibeSys task on one NeuronCore. It builds
+from public sources only (uw-syfi/merlin, the head of its pull request #223, pinned by commit):
+
+```sh
+docker buildx build -f examples/use-cases/vibesys-trn2/Dockerfile.merlin -t <registry>/vibesys-merlin --push .
+# then, in kubernetes/vibesys-worker-pod.yaml with that image:
+SOURCE=/opt/merlin-base TASK=ergo-moe-prefill-1chip MODE_FLAGS= BUDGET=120m run-vibesys.sh
+```
+
+The check compares the kernel's output planes bit for bit with the pristine ones, the metric is candidate time over
+pristine time, and `verify_merlin.py` re-measures twelve configurations in a new Pod. Measured on 2026-12-28 and 29 on
+one `trn2.3xlarge` (Neuron SDK 2.33 image), kernel `moe_ep_prefill`, 4 local experts, median wall time, 5 alternating
+rounds, output planes bit-equal in every configuration. The kernels belong to merlin; the changed commits are not
+published.
+
+**One-line change** (the pipelined loop's `d_s` `tensor_copy` on GpSimd instead of VectorE), against merlin `bd691040`:
+
+| Configuration | base (us) | change (us) | |
+| --- | --- | --- | --- |
+| e4m1-4096-real | 2315.2 | 2265.3 | -2.16% |
+| e4m1-4096-hot | 3407.2 | 3336.1 | -2.09% |
+| e4m1-1024-real | 1343.5 | 1312.9 | -2.28% |
+| uniform, `nopipe` and `fp8` configurations | | | within run-to-run spread |
+
+**Merging the two programs' partial items, built inside the table builder** (`prefill_tables_kernel(balance=True)`),
+against the one-line change. The kernel gets faster, but planning the merge costs time on the served path, so it is
+**not worth enabling as is**:
+
+| Configuration (e4m1, pipelined) | kernel | table build + kernel, first version | with a conditional 2-step plan |
+| --- | --- | --- | --- |
+| 1024 real | about -20% | -8.7% | -5.6% |
+| 4096 real | -11% | -2.5% | +3.6% |
+| 4096 hot | -8% | -2.0% | +2.0% |
+| 4096 uniform (nothing to merge) | 0% | +15.9% | +9.5% |
 
 ## Things that stop a run
 
-- **`unknown key "placements.trn.resources.neuron"`**: the released `vibesys-cli` 0.3.0 has no Neuron
-  placements ([uw-syfi/vibesys#4381](https://github.com/uw-syfi/vibesys/issues/4381)). The image builds
-  the CLI from a pinned commit.
-- **`unable to allocate shared memory(shm)`**: the harness hands the inputs to four ranks through
-  `/dev/shm`; a container has 64 MB by default. `worker.yaml` mounts 4 GiB.
-- **The run exits 0 with subagents still working**: `claude -p` stops them 10 minutes after the lead's
-  last turn unless `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (the script sets it).
-- **The model bill is many times what you expect**: check that prompt caching works through your gateway.
-  Ours cached nothing for requests with Claude Code's mid-conversation system messages; the script sets
+- **`unable to allocate shared memory(shm)`**: the harness hands the inputs to four ranks through `/dev/shm`; a
+  container has 64 MB by default. The manifests mount 4 GiB.
+- **The run exits 0 with subagents still working**: `claude -p` stops them 10 minutes after the lead's last turn unless
+  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (the script sets it).
+- **The model bill is many times what you expect**: check that prompt caching works through your gateway. Ours cached
+  nothing for requests with Claude Code's mid-conversation system messages; the script sets
   `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`.
-- **`/dev/neuron0 is in use ... held by no process neuron-ls can see`**: see the limits above; benchmark
-  jobs are refused on this driver with the CLI as built here.
-- **`Claude Code ... does not support this model; version ... or newer is required`** (HTTP 400 on the first real call,
-  while a plain `curl` to the same endpoint works): the client is too old for the model. Raise `CLAUDE_VERSION` and
-  `CLAUDE_SHA512` in `setup.sh`.
-- **A headless agent exits 0 having done nothing**: the script fails (exit 1) unless the result branch exists. The branch starts at the base commit, so a run that promoted nothing ends with exit 3 and the file `no-gain` instead of `done`.
+- **A headless agent exits 0 having done nothing**: the result branch starts at the base commit, so
+  `run-vibesys.sh` ends with exit 1 when there is no branch and 3 when it did not move.
 
-## Limits
-
-- This example has no `run.sh` that runs it end to end and writes a result file, as
-  [AGENTS.md](../../../AGENTS.md#reproducible-test-results) asks: the steps above are run by hand, and the
-  results below are `verify.py`'s output from one such run.
-- The agent runs with `--dangerously-skip-permissions`. Give the Pod nothing you would not give the
-  model: no service account token, no cloud credential, and block instance metadata.
-- `verify.py` takes only the candidate's directory into a pristine task tree, but the candidate is still
-  Python that the evaluator imports, so it could patch the evaluator in its own process. Read the diff
-  before claiming a speedup.
+The agent runs with `--dangerously-skip-permissions`. Give the Pod nothing you would not give the model: no service
+account token, no cloud credential, and block instance metadata.

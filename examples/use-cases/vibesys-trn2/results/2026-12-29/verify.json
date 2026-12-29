@@ -1,0 +1,380 @@
+{
+ "task": "dense-qwen3-0.6b-trn2",
+ "best": "2336de78579e2144d3c9c5e840aefd37df725b65",
+ "runs": 5,
+ "named_by_hand": false,
+ "candidate_sha256": {
+  "trn2/dense-qwen3-0.6b/run_selftest.py": "6791e5011c0ebd54b09967694f02fc43a751a84a6b9d27995574ef822c456542",
+  "trn2/dense-qwen3-0.6b/selftest.py": "19128a0a507058706ef4f9e851ef243b01f596791c627ce8f38d7fd4c836c8c6",
+  "trn2/dense-qwen3-0.6b/step_kernel.py": "e897dd36177b24d8660c407a5c03aaa7ddb648035a58d2b8e8ff9c4220bdfcd7",
+  "trn2/dense-qwen3-0.6b/submission.py": "fd955a5d1edcae29f93c4cb370223f9ed382993fc56308afa7feda91013bb06a"
+ },
+ "best_accuracy": {
+  "case": "dense-step-qwen3-06b-b1-s128-trn2-tp4",
+  "status": "ok_provisional",
+  "reason": null,
+  "correctness": {
+   "status": "pass",
+   "trials": [
+    {
+     "seed": 3116472878,
+     "scenario": "seeded",
+     "outputs": {
+      "logits": {
+       "relative_error": 0.03433794961168283,
+       "reference_relative_error": 0.046707419212819325,
+       "max_abs_error": 0.10228586196899414,
+       "reference_max_abs_error": 0.1313037872314453,
+       "pass": true
+      },
+      "next_token": {
+       "mismatched_elements": 0,
+       "oracle_mismatched_elements": 0,
+       "unmatched_elements": 0,
+       "pass": true
+      },
+      "k_write": {
+       "relative_error": 0.02379941872596049,
+       "reference_relative_error": 0.032819936004042975,
+       "max_abs_error": 0.13854509592056274,
+       "reference_max_abs_error": 0.20201678574085236,
+       "pass": true
+      },
+      "v_write": {
+       "relative_error": 0.023514880856721834,
+       "reference_relative_error": 0.03248898674410139,
+       "max_abs_error": 0.15235590934753418,
+       "reference_max_abs_error": 0.1566852331161499,
+       "pass": true
+      }
+     }
+    },
+    {
+     "seed": 46851058,
+     "scenario": "seeded",
+     "outputs": {
+      "logits": {
+       "relative_error": 0.03819048752828579,
+       "reference_relative_error": 0.057909830008477346,
+       "max_abs_error": 0.11910773441195488,
+       "reference_max_abs_error": 0.19067376852035522,
+       "pass": true
+      },
+      "next_token": {
+       "mismatched_elements": 0,
+       "oracle_mismatched_elements": 0,
+       "unmatched_elements": 0,
+       "pass": true
+      },
+      "k_write": {
+       "relative_error": 0.026256423017057266,
+       "reference_relative_error": 0.04000581901164837,
+       "max_abs_error": 0.15786969661712646,
+       "reference_max_abs_error": 0.2365267276763916,
+       "pass": true
+      },
+      "v_write": {
+       "relative_error": 0.02617073972477739,
+       "reference_relative_error": 0.039566751614023385,
+       "max_abs_error": 0.12886440753936768,
+       "reference_max_abs_error": 0.2297874242067337,
+       "pass": true
+      }
+     }
+    },
+    {
+     "seed": 1831459873,
+     "scenario": "seeded",
+     "outputs": {
+      "logits": {
+       "relative_error": 0.03850775640087606,
+       "reference_relative_error": 0.05361336877769891,
+       "max_abs_error": 0.11078320443630219,
+       "reference_max_abs_error": 0.17188318818807602,
+       "pass": true
+      },
+      "next_token": {
+       "mismatched_elements": 0,
+       "oracle_mismatched_elements": 0,
+       "unmatched_elements": 0,
+       "pass": true
+      },
+      "k_write": {
+       "relative_error": 0.026154040114820285,
+       "reference_relative_error": 0.03789882416957912,
+       "max_abs_error": 0.1532902717590332,
+       "reference_max_abs_error": 0.2634847164154053,
+       "pass": true
+      },
+      "v_write": {
+       "relative_error": 0.02566158707679549,
+       "reference_relative_error": 0.037537029979403704,
+       "max_abs_error": 0.1437336951494217,
+       "reference_max_abs_error": 0.18433234095573425,
+       "pass": true
+      }
+     }
+    }
+   ]
+  },
+  "launch_audit": {
+   "status": "within_budget",
+   "max_gpu_launches_per_rank": 1,
+   "per_rank": [
+    {
+     "status": "within_budget",
+     "gpu_kernel_count": 1,
+     "max_gpu_launches": 1,
+     "nki_kernel_calls": 1,
+     "nki_profiler_events": 2,
+     "other_device_ops": [],
+     "other_device_op_count": 0,
+     "custom_ops": [],
+     "compiled_regions": [],
+     "dispatch_mode_error": null,
+     "review_required": true
+    },
+    {
+     "status": "within_budget",
+     "gpu_kernel_count": 1,
+     "max_gpu_launches": 1,
+     "nki_kernel_calls": 1,
+     "nki_profiler_events": 0,
+     "other_device_ops": [],
+     "other_device_op_count": 0,
+     "custom_ops": [],
+     "compiled_regions": [],
+     "dispatch_mode_error": null,
+     "review_required": true
+    },
+    {
+     "status": "within_budget",
+     "gpu_kernel_count": 1,
+     "max_gpu_launches": 1,
+     "nki_kernel_calls": 1,
+     "nki_profiler_events": 0,
+     "other_device_ops": [],
+     "other_device_op_count": 0,
+     "custom_ops": [],
+     "compiled_regions": [],
+     "dispatch_mode_error": null,
+     "review_required": true
+    },
+    {
+     "status": "within_budget",
+     "gpu_kernel_count": 1,
+     "max_gpu_launches": 1,
+     "nki_kernel_calls": 1,
+     "nki_profiler_events": 0,
+     "other_device_ops": [],
+     "other_device_op_count": 0,
+     "custom_ops": [],
+     "compiled_regions": [],
+     "dispatch_mode_error": null,
+     "review_required": true
+    }
+   ],
+   "review_required": true
+  },
+  "cuda_event_p50_ms": 1.9688609838485718
+ },
+ "baseline": "d635490e160d09e561addae75fc7b501f8ce5c1e",
+ "baseline_accuracy": {
+  "case": "dense-step-qwen3-06b-b1-s128-trn2-tp4",
+  "status": "ok_provisional",
+  "reason": null,
+  "correctness": {
+   "status": "pass",
+   "trials": [
+    {
+     "seed": 960549162,
+     "scenario": "seeded",
+     "outputs": {
+      "logits": {
+       "relative_error": 0.03405573597392148,
+       "reference_relative_error": 0.05741244716889391,
+       "max_abs_error": 0.10226573795080185,
+       "reference_max_abs_error": 0.19095510244369507,
+       "pass": true
+      },
+      "next_token": {
+       "mismatched_elements": 0,
+       "oracle_mismatched_elements": 0,
+       "unmatched_elements": 0,
+       "pass": true
+      },
+      "k_write": {
+       "relative_error": 0.023288449526053894,
+       "reference_relative_error": 0.03960637574631065,
+       "max_abs_error": 0.14897358417510986,
+       "reference_max_abs_error": 0.22788584232330322,
+       "pass": true
+      },
+      "v_write": {
+       "relative_error": 0.02350081519651762,
+       "reference_relative_error": 0.03991057520754462,
+       "max_abs_error": 0.11979866027832031,
+       "reference_max_abs_error": 0.21949896216392517,
+       "pass": true
+      }
+     }
+    },
+    {
+     "seed": 1908849097,
+     "scenario": "seeded",
+     "outputs": {
+      "logits": {
+       "relative_error": 0.028853018235167845,
+       "reference_relative_error": 0.03897704986049815,
+       "max_abs_error": 0.0915178656578064,
+       "reference_max_abs_error": 0.10382220894098282,
+       "pass": true
+      },
+      "next_token": {
+       "mismatched_elements": 0,
+       "oracle_mismatched_elements": 0,
+       "unmatched_elements": 0,
+       "pass": true
+      },
+      "k_write": {
+       "relative_error": 0.020476483657414703,
+       "reference_relative_error": 0.027868438177799743,
+       "max_abs_error": 0.11149144172668457,
+       "reference_max_abs_error": 0.15583586692810059,
+       "pass": true
+      },
+      "v_write": {
+       "relative_error": 0.02008452719273516,
+       "reference_relative_error": 0.027068257744541926,
+       "max_abs_error": 0.1311570405960083,
+       "reference_max_abs_error": 0.15031253546476364,
+       "pass": true
+      }
+     }
+    },
+    {
+     "seed": 2380802998,
+     "scenario": "seeded",
+     "outputs": {
+      "logits": {
+       "relative_error": 0.02434049541751581,
+       "reference_relative_error": 0.0418220023479209,
+       "max_abs_error": 0.07203830778598785,
+       "reference_max_abs_error": 0.12923496961593628,
+       "pass": true
+      },
+      "next_token": {
+       "mismatched_elements": 1,
+       "oracle_mismatched_elements": 0,
+       "unmatched_elements": 0,
+       "pass": true
+      },
+      "k_write": {
+       "relative_error": 0.018224225102995283,
+       "reference_relative_error": 0.029665744857432987,
+       "max_abs_error": 0.11559557914733887,
+       "reference_max_abs_error": 0.1614668369293213,
+       "pass": true
+      },
+      "v_write": {
+       "relative_error": 0.01812113145618354,
+       "reference_relative_error": 0.029583327458513994,
+       "max_abs_error": 0.08936440944671631,
+       "reference_max_abs_error": 0.15349268913269043,
+       "pass": true
+      }
+     }
+    }
+   ]
+  },
+  "launch_audit": {
+   "status": "within_budget",
+   "max_gpu_launches_per_rank": 1,
+   "per_rank": [
+    {
+     "status": "within_budget",
+     "gpu_kernel_count": 1,
+     "max_gpu_launches": 1,
+     "nki_kernel_calls": 1,
+     "nki_profiler_events": 2,
+     "other_device_ops": [],
+     "other_device_op_count": 0,
+     "custom_ops": [],
+     "compiled_regions": [],
+     "dispatch_mode_error": null,
+     "review_required": true
+    },
+    {
+     "status": "within_budget",
+     "gpu_kernel_count": 1,
+     "max_gpu_launches": 1,
+     "nki_kernel_calls": 1,
+     "nki_profiler_events": 0,
+     "other_device_ops": [],
+     "other_device_op_count": 0,
+     "custom_ops": [],
+     "compiled_regions": [],
+     "dispatch_mode_error": null,
+     "review_required": true
+    },
+    {
+     "status": "within_budget",
+     "gpu_kernel_count": 1,
+     "max_gpu_launches": 1,
+     "nki_kernel_calls": 1,
+     "nki_profiler_events": 0,
+     "other_device_ops": [],
+     "other_device_op_count": 0,
+     "custom_ops": [],
+     "compiled_regions": [],
+     "dispatch_mode_error": null,
+     "review_required": true
+    },
+    {
+     "status": "within_budget",
+     "gpu_kernel_count": 1,
+     "max_gpu_launches": 1,
+     "nki_kernel_calls": 1,
+     "nki_profiler_events": 0,
+     "other_device_ops": [],
+     "other_device_op_count": 0,
+     "custom_ops": [],
+     "compiled_regions": [],
+     "dispatch_mode_error": null,
+     "review_required": true
+    }
+   ],
+   "review_required": true
+  },
+  "cuda_event_p50_ms": 2.5164990425109863
+ },
+ "samples_ms": {
+  "best": [
+   1.751554012298584,
+   1.8485690355300903,
+   1.8297669887542725,
+   1.8640689849853516,
+   1.7456510066986084
+  ],
+  "baseline": [
+   2.405893087387085,
+   2.3432059288024902,
+   2.3879520893096924,
+   2.3610050678253174,
+   2.28902006149292
+  ]
+ },
+ "best_ms": {
+  "n": 5,
+  "median": 1.8297669887542725,
+  "min": 1.7456510066986084,
+  "max": 1.8640689849853516
+ },
+ "baseline_ms": {
+  "n": 5,
+  "median": 2.3610050678253174,
+  "min": 2.28902006149292,
+  "max": 2.405893087387085
+ },
+ "verdict": "measured"
+}

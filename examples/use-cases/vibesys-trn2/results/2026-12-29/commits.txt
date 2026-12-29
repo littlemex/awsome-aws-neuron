@@ -1,0 +1,49 @@
+f4543bf 2026-12-29 12:49:52 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-9) perf(trn2): load the o weights with q, k and v
+2336de7 2026-12-29 12:46:52 +0000  (vibesys/result/dense-qwen3-0.6b-trn2, vibesys-work/dense-qwen3-0.6b-trn2/plan-8) revert(trn2): drop plan 7, whose self-test showed no gain
+0586f23 2026-12-29 12:46:31 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-5) perf(trn2): pass three fewer kernel arguments
+538ef02 2026-12-29 12:46:31 +0000  perf(trn2): write the outputs into buffers allocated once in build
+4f5277b 2026-12-29 12:46:12 +0000  perf(trn2): integrate plan 5, caller-owned outputs, fewer arguments
+f1dc2a8 2026-12-29 12:45:21 +0000  perf(trn2): integrate plan 7, head loads pinned behind last reduce
+d62d11b 2026-12-29 12:45:06 +0000  perf(trn2): integrate plan 6, bf16 norm sum with parallel weight
+08ce9eb 2026-12-29 12:44:32 +0000  perf(trn2): integrate plan 4, short attention
+d0e418e 2026-12-29 12:43:09 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-7) perf(trn2): start the head's weight loads behind the last reduce
+dcd699e 2026-12-29 12:41:25 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/profile-timeline) fix(timeline): place ops of no_reorder regions
+3087268 2026-12-29 12:39:50 +0000  wip: wrap every launch variant the same way
+50304c2 2026-12-29 12:38:06 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-6) perf(trn2): multiply the norm weight in beside the RMS sum
+77d10ea 2026-12-29 12:37:46 +0000  perf(trn2): sum the RMS norm over P with a bf16 matmul
+5e7070d 2026-12-29 12:37:29 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-4) perf(trn2): merge half-layer-ahead weight loads with short attention
+1a61f4a 2026-12-29 12:37:03 +0000  wip: slice the logits tile
+b3fa0f0 2026-12-29 12:36:53 +0000  wip: launch-cost benchmark
+aade33a 2026-12-29 12:29:11 +0000  fix(trn2): set accumulate on both writes of each attention sum
+2820c9d 2026-12-29 12:27:58 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-3) perf(trn2): load weights half a layer ahead, behind the reduces
+e4140f0 2026-12-29 12:27:15 +0000  fix(timeline): pair every kind of collective, not only all-reduce
+cbdbdf5 2026-12-29 12:27:01 +0000  perf(trn2): load the exp table behind the q/k rsqrt
+023be70 2026-12-29 12:26:11 +0000  perf(trn2): end attention in the [P, 2] output layout
+884a55f 2026-12-29 12:22:57 +0000  wip: load weights half a layer ahead, pinned behind the reduces
+5e4c74f 2026-12-29 12:18:19 +0000  feat(timeline): report the launch cost outside the trace
+b25cf6c 2026-12-29 12:15:30 +0000  wip: pin each layer's weight loads behind the preceding reduce
+68466b9 2026-12-29 12:09:46 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-2) perf(trn2): reduce over ranks with SBUF all_gather and a local sum
+1695c89 2026-12-29 12:08:35 +0000  fix(timeline): label phase calls while the kernel is traced
+4449840 2026-12-29 12:08:28 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/plan-1) fix(trn2): stop a stalled self-test after 3 minutes
+deea7bb 2026-12-29 12:06:16 +0000  fix(timeline): place barriers by the semaphore they wait for
+d1467e4 2026-12-29 12:05:04 +0000  feat(trn2): run the Qwen3-0.6B decode step as one NKI kernel
+9915aab 2026-12-29 12:04:46 +0000  (vibesys-work/dense-qwen3-0.6b-trn2/profile-primitives) wip: prefetch under all_gather bench
+d635490 2026-12-29 12:01:51 +0000  wip: matvec by transposing DMA and Tensor Engine, int32 token slot
+15d0673 2026-12-29 12:01:33 +0000  wip: SBUF-only layer all_reduce bench
+d39c7af 2026-12-29 12:00:12 +0000  wip: check only the rows mv_sbuf computes
+edc2249 2026-12-29 11:59:56 +0000  wip: prefetch under all_reduce bench
+27b6748 2026-12-29 11:59:29 +0000  wip: all_reduce latency variants
+2332c9d 2026-12-29 11:59:00 +0000  test(timeline): cover SBUF all-reduce and sendrecv in the toy
+8e4cbc7 2026-12-29 11:58:52 +0000  wip: write the int64 token through an int32 tile view
+2baffd5 2026-12-29 11:58:14 +0000  wip: tensor-engine-only, latency and deeper-queue matvec benches
+287af9f 2026-12-29 11:55:12 +0000  wip: keep one-partition operands on legal partition starts
+0f4a056 2026-12-29 11:54:30 +0000  feat(timeline): time the phases inside one kernel launch
+f180b63 2026-12-29 11:54:27 +0000  wip: time every primitive by slope between two sizes
+c184788 2026-12-29 11:53:44 +0000  wip: single NKI kernel for the decode step, passes the simulator
+a869f25 2026-12-29 11:53:05 +0000  wip: read outputs after timing, retry only runtime init
+e8f4d05 2026-12-29 11:51:45 +0000  wip: wait for the cores
+8935cbc 2026-12-29 11:51:33 +0000  wip: report every NEFF tried
+40f2b24 2026-12-29 11:51:07 +0000  wip: primitive microbenchmarks
+1ac14c6 2026-12-29 11:50:56 +0000  wip: match the kernel NEFF, label toy regions
+76abc9c 2026-12-29 11:50:01 +0000  wip: timeline capture and toy kernel
+fc97d69 2026-12-29 11:45:55 +0000  (HEAD -> main) megakernel example tasks
