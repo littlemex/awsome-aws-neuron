@@ -41,6 +41,14 @@ count = 4
 cores_per_device = 4
 TOML
 
+# An earlier attempt on a node that went left its commits in $OUT: take up from them.
+if [ ! -d "$WORK/.git" ] && [ -f "$OUT/checkpoint.bundle" ] && git clone -q "$OUT/checkpoint.bundle" "$WORK" 2>/dev/null; then
+  git -C "$WORK" fetch -q "$OUT/checkpoint.bundle" '+refs/heads/*:refs/remotes/checkpoint/*'
+  for b in $(git -C "$WORK" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/checkpoint); do
+    git -C "$WORK" show-ref -q "refs/heads/$b" || git -C "$WORK" branch -q --no-track "$b" "checkpoint/$b"
+  done
+  echo "resumed from $OUT/checkpoint.bundle" | tee "$OUT/resumed"
+fi
 if [ ! -d "$WORK/.git" ] && [ -d "$SOURCE/.git" ]; then
   cp -r "$SOURCE" "$WORK"
 elif [ ! -d "$WORK/.git" ]; then
