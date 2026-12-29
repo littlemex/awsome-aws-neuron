@@ -6,6 +6,11 @@ COPY patches /opt/vibesys-trn2/patches
 # setup.sh builds vibesys-cli from source: the released 0.3.0 has no Neuron placements. Use the released
 # CLI again once one has them: https://github.com/uw-syfi/vibesys/issues/4381
 RUN PREFIX=/opt/vibesys-trn2 /opt/vibesys-trn2/setup.sh
+# setup.sh pins the Claude Code version; this is the model it is meant to run. Both belong to the image:
+# run-vibesys.sh defaults MODEL from the variable, and whoever starts the image can read the label.
+ARG CLAUDE_MODEL=claude-opus-5-6
+ENV CLAUDE_MODEL=$CLAUDE_MODEL
+LABEL com.anthropic.claude-code.models=$CLAUDE_MODEL
 # The base image already has uid 1000 (ubuntu).
 ENV HOME=/home/ubuntu
 USER 1000

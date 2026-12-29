@@ -6,7 +6,8 @@ PREFIX=${PREFIX:-/opt/vibesys-trn2}
 TASK=${TASK:-dense-qwen3-0.6b-trn2}
 BUDGET=${BUDGET:-75m}
 FANOUT=${FANOUT:-3}
-MODEL=${MODEL:-claude-opus-5-5}
+# The image says which model its Claude Code runs (Dockerfile); outside it, set MODEL.
+MODEL=${MODEL:-${CLAUDE_MODEL:?set MODEL (the image sets CLAUDE_MODEL)}}
 OUT=${OUT:-$HOME/out}
 WORK=${WORK:-$HOME/work}
 # The repository the run works on a copy of: the bundled megakernel examples, or a checkout that
@@ -40,6 +41,14 @@ count = 4
 cores_per_device = 4
 TOML
 
+# An earlier attempt on a node that went left its commits in $OUT: take up from them.
+if [ ! -d "$WORK/.git" ] && [ -f "$OUT/checkpoint.bundle" ] && git clone -q "$OUT/checkpoint.bundle" "$WORK" 2>/dev/null; then
+  git -C "$WORK" fetch -q "$OUT/checkpoint.bundle" '+refs/heads/*:refs/remotes/checkpoint/*'
+  for b in $(git -C "$WORK" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/checkpoint); do
+    git -C "$WORK" show-ref -q "refs/heads/$b" || git -C "$WORK" branch -q --no-track "$b" "checkpoint/$b"
+  done
+  echo "resumed from $OUT/checkpoint.bundle" | tee "$OUT/resumed"
+fi
 if [ ! -d "$WORK/.git" ] && [ -d "$SOURCE/.git" ]; then
   cp -r "$SOURCE" "$WORK"
 elif [ ! -d "$WORK/.git" ]; then
@@ -58,11 +67,18 @@ claude plugin install vibesys-kernels-trainium@vibesys
 cd "$WORK"
 base=$(git rev-parse HEAD)
 date -u +%FT%TZ > "$OUT/started"
+# A Spot node can go at any minute, and the work tree goes with it: keep the commits in $OUT as they are made.
+checkpoint() {
+  git -C "$WORK" bundle create -q "$OUT/.checkpoint.tmp" --all 2>/dev/null && mv -f "$OUT/.checkpoint.tmp" "$OUT/checkpoint.bundle"
+}
+( while sleep "${CHECKPOINT_SECONDS:-300}"; do checkpoint || true; done ) &
+checkpointer=$!
 set +e
 timeout "${HARD_LIMIT:-150m}" claude -p "/vibesys:optimize $TASK $MODE_FLAGS --budget time $BUDGET --fanout $FANOUT" \
   --dangerously-skip-permissions --max-budget-usd "${MAX_USD:-200}" --verbose --output-format stream-json < /dev/null > "$OUT/claude.jsonl" 2> "$OUT/claude.stderr"
 echo $? > "$OUT/claude.exit"
 set -e
+kill "$checkpointer" 2>/dev/null || true
 date -u +%FT%TZ > "$OUT/finished"
 rm -f "$OUT/done" "$OUT/failed"
 git -C "$WORK" bundle create "$OUT/result.bundle" --all
