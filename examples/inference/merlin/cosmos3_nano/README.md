@@ -23,7 +23,8 @@ accuracy work on this stack (NKI attention, FP8 weights) happens upstream in mer
 | `run-eks.sh` | Runs the same request as a Kubernetes Job on the current `kubectl` context, through [`examples/common/run_example.py`](../../../common/README.md) |
 | `kubernetes/cosmos3-nano-job.yaml` | One pod with one Neuron device, as a non-root user, in the public Neuron SDK 2.33 inference image pinned by digest |
 | `pod.sh`, `setup.sh`, `requirements-eks.txt`, `pod_result.py` | In the pod: install merlin at the pinned commit, download the checkpoint, generate the image, write the checks |
-| `Dockerfile` | Optional: the same image with merlin already installed, for clusters that start this Job often |
+| `Dockerfile` | Optional: the same image with merlin already installed, for clusters that start this Job often. Not part of the verified run below, which installs merlin in the pod |
+| `results/` | Result files of the verified EKS runs |
 
 ## Run it on Amazon EKS
 
@@ -136,3 +137,4 @@ them) — so a wheels bundle for the restricted-network path must include wheels
 | Date | Neuron SDK | AMI | Venv | Instance | Orchestrator | Upstream | Result | Verified in |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-25 | `neuronx-cc` 2.29.40821.0+49bd17bc | Deep Learning AMI Neuron (Ubuntu 24.04) | vLLM inference venv (`pytorch_inference_vllm_0_32_0_1_4_0`) | `trn2.3xlarge`, 1 node, Capacity Block | EC2 | merlin `305ac2a5529e` | `neuron/generate.py` Quickstart command (832x480 WxH, 1 frame) completed, 70 device transformer calls (`denoise_s` 7.130 = `host_s` 1.465 + `transformer_s` 5.665), image written and not constant, all 10 checks passed | commit `10e7712f` (`tree_clean: true`) |
+| 2026-12-29 | 2.33 (`neuronx-cc` 2.28.7631.0+8f7b0cf5) | EKS node AMI (AL2023, Neuron) | image `pytorch-inference-vllm-neuronx@sha256:b9a9015b…` | `trn2.3xlarge`, 1 node, Spot | Amazon EKS 1.36 (`run-eks.sh`) | merlin `305ac2a5529e` | one 832x480 image, 70 device transformer calls, all 5 checks passed, 5.5 minutes including the download of the checkpoint and the first compile (image already on the node): [result](./results/2026-12-29/cosmos3-nano-result.json) | commit `a8107436` (`tree_clean: true`) |

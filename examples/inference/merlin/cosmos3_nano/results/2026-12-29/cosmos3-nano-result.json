@@ -1,0 +1,62 @@
+{
+  "example": "examples/inference/merlin/cosmos3_nano",
+  "commit": "a8107436ae401e367df6d7cbd749ffdfa6a01c38",
+  "tree_clean": true,
+  "started": "2026-12-29T07:28:23+00:00",
+  "finished": "2026-12-29T07:33:47+00:00",
+  "job_succeeded": true,
+  "jobs": {
+    "cosmos3-nano": "Complete"
+  },
+  "node": {
+    "instance_type": "trn2.3xlarge",
+    "capacity_type": "SPOT"
+  },
+  "images": [
+    "public.ecr.aws/neuron/pytorch-inference-vllm-neuronx@sha256:b9a9015b75a0fe6a2e46cce4c355f032979f507054ba33716e10b945d971e49b"
+  ],
+  "kubernetes": "v1.36.7-eks-609cc31",
+  "log_file": "cosmos3-nano-20261229T073355Z.log",
+  "merlin_commit": "305ac2a5529eae006a82f22d624bbcb1d8c5d7f21668a2aeff9a18eb0427648c",
+  "model": "nvidia/Cosmos3-Nano",
+  "model_revision": "2cb71cf6eccc2a8146b1fe1de958835cdb6266d1",
+  "image": {
+    "size": [
+      832,
+      480
+    ],
+    "constant": false,
+    "sha256": "3df62b03c2483bf81893ed08b8e70817315be03b591392db7cba083f98bf9798"
+  },
+  "generate": {
+    "device_transformer_calls": 70
+  },
+  "example_packages": {
+    "libtorch-neuronx-lite": "2.13.0.1.0.3112+653bc48f",
+    "nki": "0.7.0+37713544100.gfede04bb",
+    "diffusers": "0.43.0"
+  },
+  "packages": {
+    "torch": "2.13.0",
+    "neuronx-cc": "2.28.7631.0+8f7b0cf5",
+    "transformers": "5.17.0",
+    "accelerate": "1.16.0",
+    "vllm": "0.29.0",
+    "vllm-neuron": "0.29.0.1.2.0"
+  },
+  "checks": {
+    "generate_exit_zero": true,
+    "merlin_is_the_pinned_commit": true,
+    "device_transformer_calls_ran": true,
+    "image_is_832x480_and_not_constant": true,
+    "scripts_match_checkout": true
+  },
+  "scripts_sha256": {
+    "pod.sh": "7e51377635e50826b55514dbd335b92adfd0413b495991cca55f53702c082c15",
+    "setup.sh": "a8e37cbd17b8a05af3ee48894ed0da7b44101748bf0dccde240b9c937b9dad9d",
+    "pod_result.py": "94a70a8fc0ec9723e3d3bb2174f63205260621d48ecca3bc3e98b657c60f509b",
+    "requirements-eks.txt": "46e185ae95dec8357db71be7b75b286abcfcc92f5d3d17f55051f5076dd36461",
+    "result_line.py": "7e54c1a70e95064a9dd101f98bb80dad6deda19f3189946d736182a67db2559f"
+  },
+  "passed": true
+}
