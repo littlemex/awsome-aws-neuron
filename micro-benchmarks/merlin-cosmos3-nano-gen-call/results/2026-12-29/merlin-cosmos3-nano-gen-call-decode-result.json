@@ -1,0 +1,177 @@
+{
+  "example": "micro-benchmarks/merlin-cosmos3-nano-gen-call",
+  "commit": "8f559e43b401da246cce8af9ccaf9bd03409b74e",
+  "tree_clean": true,
+  "started": "2026-12-29T19:58:10+00:00",
+  "finished": "2026-12-29T20:53:02+00:00",
+  "job_succeeded": true,
+  "jobs": {
+    "merlin-cosmos3-nano-gen-call": "Complete"
+  },
+  "node": {
+    "instance_type": "trn2.3xlarge",
+    "capacity_type": "CAPACITY_BLOCK"
+  },
+  "images": [
+    "public.ecr.aws/neuron/pytorch-inference-vllm-neuronx@sha256:b9a9015b75a0fe6a2e46cce4c355f032979f507054ba33716e10b945d971e49b"
+  ],
+  "kubernetes": "v1.36.7-eks-609cc31",
+  "log_file": "merlin-cosmos3-nano-gen-call-20261229T205310Z.log",
+  "merlin_base": "305ac2a5529eae006a82f22d624bbcb1d8c5d7f21668a2aeff9a18eb0427648c",
+  "merlin_head": "61f7519d244bacee93ad7ae82ffd1af8ae89768c66504d688e024804260551c1",
+  "base_flags": "",
+  "head_flags": "COSMOS3_GEN_ATTN_NKI=1,COSMOS3_GEN_AR_BF16=1",
+  "rounds": 3,
+  "reps": 10,
+  "timing": "wall clock of one transformer call on rank 0, prompt K/V cached; median of the per-round medians",
+  "calls": [
+    {
+      "call": "t2i256-0",
+      "base_ms": 34.63,
+      "base_range_ms": [
+        32.64,
+        35.64
+      ],
+      "head_ms": 18.63,
+      "head_range_ms": [
+        18.09,
+        19.23
+      ],
+      "change_pct": -46.2,
+      "base_rel_fp32": 0.01246,
+      "head_rel_fp32": 0.01235,
+      "head_rel_base": 0.00893,
+      "bitwise_equal": false
+    },
+    {
+      "call": "t2i256-1",
+      "base_ms": 33.17,
+      "base_range_ms": [
+        32.45,
+        35.42
+      ],
+      "head_ms": 18.45,
+      "head_range_ms": [
+        17.77,
+        19.55
+      ],
+      "change_pct": -44.37,
+      "base_rel_fp32": 0.01235,
+      "head_rel_fp32": 0.01213,
+      "head_rel_base": 0.0077,
+      "bitwise_equal": false
+    },
+    {
+      "call": "t2i480-0",
+      "base_ms": 82.54,
+      "base_range_ms": [
+        75.06,
+        89.78
+      ],
+      "head_ms": 41.25,
+      "head_range_ms": [
+        38.0,
+        42.37
+      ],
+      "change_pct": -50.03,
+      "base_rel_fp32": 0.01294,
+      "head_rel_fp32": 0.01274,
+      "head_rel_base": 0.00849,
+      "bitwise_equal": false
+    },
+    {
+      "call": "t2i480-1",
+      "base_ms": 78.48,
+      "base_range_ms": [
+        78.35,
+        81.08
+      ],
+      "head_ms": 41.98,
+      "head_range_ms": [
+        40.71,
+        42.94
+      ],
+      "change_pct": -46.51,
+      "base_rel_fp32": 0.01264,
+      "head_rel_fp32": 0.01244,
+      "head_rel_base": 0.00751,
+      "bitwise_equal": false
+    },
+    {
+      "call": "t2v480_93-0",
+      "base_ms": 2663.35,
+      "base_range_ms": [
+        2648.24,
+        2664.82
+      ],
+      "head_ms": 715.07,
+      "head_range_ms": [
+        711.89,
+        719.84
+      ],
+      "change_pct": -73.15,
+      "base_rel_fp32": 0.01541,
+      "head_rel_fp32": 0.01374,
+      "head_rel_base": 0.01235,
+      "bitwise_equal": false
+    },
+    {
+      "call": "t2v480_93-1",
+      "base_ms": 2661.37,
+      "base_range_ms": [
+        2649.1,
+        2666.17
+      ],
+      "head_ms": 727.08,
+      "head_range_ms": [
+        720.47,
+        732.1
+      ],
+      "change_pct": -72.68,
+      "base_rel_fp32": 0.01442,
+      "head_rel_fp32": 0.01431,
+      "head_rel_base": 0.0123,
+      "bitwise_equal": false
+    }
+  ],
+  "decode": {
+    "what": "VAE decode of one 832 x 480 clip of 93 frames; CPU: diffusers in BF16, one run; device: head, median of the per-round medians",
+    "cpu_s": 392.8,
+    "cpu_threads": 6,
+    "head_s": 2.26,
+    "head_range_s": [
+      2.26,
+      2.26
+    ],
+    "cpu_rel_fp32": 0.00183,
+    "head_rel_fp32": 0.00182
+  },
+  "packages": {
+    "torch": "2.13.0",
+    "neuronx-cc": "2.28.7631.0+8f7b0cf5",
+    "transformers": "5.17.0",
+    "accelerate": "1.16.0",
+    "vllm": "0.29.0",
+    "vllm-neuron": "0.29.0.1.2.0"
+  },
+  "checks": {
+    "every_call_measured_every_round": true,
+    "head_error_vs_fp32_at_most_1.1x_base": true,
+    "head_agrees_with_base_on_every_timed_call": true,
+    "ranks_hold_identical_states": true,
+    "decode_error_vs_fp32_at_most_0.01": true,
+    "decode_every_timed_clip_complete": true,
+    "scripts_match_checkout": true
+  },
+  "scripts_sha256": {
+    "ab.sh": "6e65c5c630d59b6e54c603a3e8f3a64b7a843e3cdd4933d3974c7df6d614f0a9",
+    "bench.py": "d167cbc5ea130b52747fc9acd3631fc258018eb6ce2a34465a54df39103d1bf7",
+    "gold.py": "ec2a37fde73a2c46e19d6e6dab52ffa871b0ebe5488175056269c5cf8ef2aac0",
+    "result.py": "abd946f5e0ae8f95b11a05a7d9627795c82403cc2908d6c480e850384a58874e",
+    "requirements.txt": "46e185ae95dec8357db71be7b75b286abcfcc92f5d3d17f55051f5076dd36461",
+    "decode_ref.py": "ce47af6a1e7a753ec07ac159491749871d05db7e5ba0ee05fedc03215d27b2a2",
+    "decode_bench.py": "934daad186224dabdd6fb7375565f67f7b4ebfd32e850236a9348fee6274243f",
+    "result_line.py": "7e54c1a70e95064a9dd101f98bb80dad6deda19f3189946d736182a67db2559f"
+  },
+  "passed": true
+}

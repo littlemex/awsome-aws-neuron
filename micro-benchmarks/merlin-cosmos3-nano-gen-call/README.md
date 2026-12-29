@@ -76,6 +76,15 @@ export MERLIN_HEAD=b70d807f0f9866b03645fc454988950b86c01c148d7e93b2181f4332a2760
 export HEAD_FLAGS=COSMOS3_GEN_ATTN_NKI=1,COSMOS3_GEN_AR_BF16=1
 ```
 
+The second row adds the video decode. Its head stacks two more commits on the same fork: no VAE encode of the blank clip of a request without an input image, and the VAE decoder on the chip. For it, change and add:
+
+```bash
+export MERLIN_HEAD=61f7519d244bacee93ad7ae82ffd1af8ae89768c66504d688e024804260551c1
+export DECODE=1
+export ROUNDS=3
+```
+
 | Date | Neuron SDK | Image | Instance | Orchestrator | Upstream | Result | Verified in |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-29 | 2.33 (`neuronx-cc` 2.28.7631.0+8f7b0cf5) | `pytorch-inference-vllm-neuronx@sha256:b9a9015b…` | `trn2.3xlarge`, 1 node, Spot | Amazon EKS 1.36 | merlin `305ac2a5529e` (base) vs `b70d807f0f98` (head) | one transformer call, conditional pass: 93 frames 2656 to 710 ms (-73%), 480p image 79 to 41 ms (-48%), 256p image 32 to 18 ms (-44%); error against FP32 no larger than base's on all six calls; all checks passed; 38 minutes: [result](./results/2026-12-29/merlin-cosmos3-nano-gen-call-result.json) | commit `a8107436` (`tree_clean: true`) |
+| 2026-12-29 | 2.33 (`neuronx-cc` 2.28.7631.0+8f7b0cf5) | `pytorch-inference-vllm-neuronx@sha256:b9a9015b…` | `trn2.3xlarge`, 1 node, Capacity Block | Amazon EKS 1.36 | merlin `305ac2a5529e` (base) vs `61f7519d244b` (head) | VAE decode of a 93-frame clip: 393 s on the host CPU (6 threads, one run) to 2.26 s on the chip, error against FP32 0.00182 (CPU 0.00183); transformer call, 93 frames, conditional: 2663 to 715 ms; all checks passed; 55 minutes: [result](./results/2026-12-29/merlin-cosmos3-nano-gen-call-decode-result.json) | commit `8f559e43` (`tree_clean: true`) |
