@@ -73,10 +73,33 @@ checkpoint() {
 }
 ( while sleep "${CHECKPOINT_SECONDS:-300}"; do checkpoint || true; done ) &
 checkpointer=$!
+# `claude -p` ends when the lead has no background task of its own, although its workers may still wait for theirs (seen with 2.1.348, also without vibesys):
+# it then stops those and exits 0 after what is only a progress report. So go on in the same session until the final report or the end of the budget.
+minutes() { case "$1" in *h) echo $(( ${1%h} * 60 ));; *m) echo "${1%m}";; *) echo $(( ${1%s} / 60 ));; esac; }
+start=$(date +%s); budget_end=$(( start + 60 * $(minutes "$BUDGET") )); hard_end=$(( start + 60 * $(minutes "${HARD_LIMIT:-150m}") ))
+prompt="/vibesys:optimize $TASK $MODE_FLAGS --budget time $BUDGET --fanout $FANOUT"; session=(); : > "$OUT/claude.jsonl"; : > "$OUT/claude.stderr"
 set +e
-timeout "${HARD_LIMIT:-150m}" claude -p "/vibesys:optimize $TASK $MODE_FLAGS --budget time $BUDGET --fanout $FANOUT" \
-  --dangerously-skip-permissions --max-budget-usd "${MAX_USD:-200}" --verbose --output-format stream-json < /dev/null > "$OUT/claude.jsonl" 2> "$OUT/claude.stderr"
-echo $? > "$OUT/claude.exit"
+for turn in 1 2 3 4 5 6; do
+  timeout $(( hard_end - $(date +%s) )) claude -p "$prompt" "${session[@]}" \
+    --dangerously-skip-permissions --max-budget-usd "${MAX_USD:-200}" --verbose --output-format stream-json < /dev/null > "$OUT/turn.jsonl" 2>> "$OUT/claude.stderr"
+  rc=$?; cat "$OUT/turn.jsonl" >> "$OUT/claude.jsonl"
+  last=$(python3 - "$OUT/turn.jsonl" <<'PY'
+import json, sys
+sid, text = "", ""
+for line in open(sys.argv[1]):
+    try: d = json.loads(line)
+    except ValueError: continue
+    sid = d.get("session_id") or sid
+    if d.get("type") == "result": text = str(d.get("result") or "")
+print(sid, "final" if "final report" in text[:300].lower() else "open")
+PY
+)
+  id=${last% *}; echo "$(date -u +%T) turn $turn: exit $rc, ${last#* }" >> "$OUT/turns.txt"
+  [ $rc = 0 ] && [ "${last#* }" = open ] && [ -n "$id" ] && [ $(( budget_end - $(date +%s) )) -gt 900 ] || break
+  session=(--resume "$id")
+  prompt="The run is not finished: this session ended after a progress report, and the background tasks of your workers were stopped with it. The budget ends at $(date -u -d @$budget_end +%H:%M) UTC. Read the state again (vibesys:state, vibesys-cli jobs), restart the waits and the workers that are still needed, and go on. While workers are active keep a background task of your own running, for example vibesys-cli wait on a job. End only with a message that begins with 'Final report'."
+done
+echo "$rc" > "$OUT/claude.exit"; rm -f "$OUT/turn.jsonl"
 set -e
 kill "$checkpointer" 2>/dev/null || true
 date -u +%FT%TZ > "$OUT/finished"
