@@ -12,6 +12,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-cer
 COPY --chmod=755 examples/use-cases/vibesys-trn2/setup.sh examples/use-cases/vibesys-trn2/run-vibesys.sh /opt/vibesys-trn2/
 COPY examples/use-cases/vibesys-trn2/patches /opt/vibesys-trn2/patches
 RUN PREFIX=/opt/vibesys-trn2 /opt/vibesys-trn2/setup.sh
+# The version setup.sh installs (CLAUDE_VERSION), readable without running the image.
+LABEL com.anthropic.claude-code.version="2.1.348"
 COPY micro-benchmarks/merlin-ergo-moe-prefill/bench.py /opt/vibesys-trn2/bench.py
 COPY examples/use-cases/vibesys-trn2/tasks/merlin-ergo-moe-prefill /opt/vibesys-trn2/merlin-ergo-moe-prefill
 # /opt/merlin-base: the pristine checkout with the task committed on top. The agent works on a copy.
