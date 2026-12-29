@@ -20,10 +20,10 @@ def _main(rank, world, a):
     ts, finite = [], True
     for dims in ((4,), (3,), (3, 4))[:reps]:
         zk = z.flip(dims).contiguous()
-        dist.barrier()
+        dist.all_reduce(torch.zeros(1))
         t = time.perf_counter()
         y = d.decode(zk)
-        dist.barrier()
+        dist.all_reduce(torch.zeros(1))
         ts.append(time.perf_counter() - t)
         if rank == 0:
             finite &= y.shape == first.shape and bool(torch.isfinite(y).all()) and not torch.equal(y, first)
