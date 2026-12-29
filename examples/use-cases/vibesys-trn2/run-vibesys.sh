@@ -6,7 +6,8 @@ PREFIX=${PREFIX:-/opt/vibesys-trn2}
 TASK=${TASK:-dense-qwen3-0.6b-trn2}
 BUDGET=${BUDGET:-75m}
 FANOUT=${FANOUT:-3}
-MODEL=${MODEL:-claude-opus-5-5}
+# The image says which model its Claude Code runs (Dockerfile); outside it, set MODEL.
+MODEL=${MODEL:-${CLAUDE_MODEL:?set MODEL (the image sets CLAUDE_MODEL)}}
 OUT=${OUT:-$HOME/out}
 WORK=${WORK:-$HOME/work}
 # The repository the run works on a copy of: the bundled megakernel examples, or a checkout that
@@ -57,11 +58,18 @@ claude plugin install vibesys-kernels-trainium@vibesys
 
 cd "$WORK"
 date -u +%FT%TZ > "$OUT/started"
+# A Spot node can go at any minute, and the work tree goes with it: keep the commits in $OUT as they are made.
+checkpoint() {
+  git -C "$WORK" bundle create -q "$OUT/.checkpoint.tmp" --all 2>/dev/null && mv -f "$OUT/.checkpoint.tmp" "$OUT/checkpoint.bundle"
+}
+( while sleep "${CHECKPOINT_SECONDS:-300}"; do checkpoint || true; done ) &
+checkpointer=$!
 set +e
 timeout "${HARD_LIMIT:-150m}" claude -p "/vibesys:optimize $TASK $MODE_FLAGS --budget time $BUDGET --fanout $FANOUT" \
   --dangerously-skip-permissions --max-budget-usd "${MAX_USD:-200}" --verbose --output-format stream-json < /dev/null > "$OUT/claude.jsonl" 2> "$OUT/claude.stderr"
 echo $? > "$OUT/claude.exit"
 set -e
+kill "$checkpointer" 2>/dev/null || true
 date -u +%FT%TZ > "$OUT/finished"
 rm -f "$OUT/done" "$OUT/failed"
 git -C "$WORK" bundle create "$OUT/result.bundle" --all
