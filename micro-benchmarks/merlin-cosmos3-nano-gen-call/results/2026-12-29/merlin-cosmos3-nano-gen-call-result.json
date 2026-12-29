@@ -1,0 +1,161 @@
+{
+  "example": "micro-benchmarks/merlin-cosmos3-nano-gen-call",
+  "commit": "a8107436ae401e367df6d7cbd749ffdfa6a01c38",
+  "tree_clean": true,
+  "started": "2026-12-29T07:34:05+00:00",
+  "finished": "2026-12-29T08:12:04+00:00",
+  "job_succeeded": true,
+  "jobs": {
+    "merlin-cosmos3-nano-gen-call": "Complete"
+  },
+  "node": {
+    "instance_type": "trn2.3xlarge",
+    "capacity_type": "SPOT"
+  },
+  "images": [
+    "public.ecr.aws/neuron/pytorch-inference-vllm-neuronx@sha256:b9a9015b75a0fe6a2e46cce4c355f032979f507054ba33716e10b945d971e49b"
+  ],
+  "kubernetes": "v1.36.7-eks-609cc31",
+  "log_file": "merlin-cosmos3-nano-gen-call-20261229T081213Z.log",
+  "merlin_base": "305ac2a5529eae006a82f22d624bbcb1d8c5d7f21668a2aeff9a18eb0427648c",
+  "merlin_head": "b70d807f0f9866b03645fc454988950b86c01c148d7e93b2181f4332a276036c",
+  "base_flags": "",
+  "head_flags": "COSMOS3_GEN_ATTN_NKI=1,COSMOS3_GEN_AR_BF16=1",
+  "rounds": 5,
+  "reps": 10,
+  "timing": "wall clock of one transformer call on rank 0, prompt K/V cached; median of the per-round medians",
+  "calls": [
+    {
+      "call": "t2i256-0",
+      "base_ms": 32.42,
+      "base_range_ms": [
+        31.94,
+        35.24
+      ],
+      "head_ms": 18.28,
+      "head_range_ms": [
+        18.09,
+        18.68
+      ],
+      "change_pct": -43.61,
+      "base_rel_fp32": 0.01246,
+      "head_rel_fp32": 0.01235,
+      "head_rel_base": 0.00893,
+      "bitwise_equal": false
+    },
+    {
+      "call": "t2i256-1",
+      "base_ms": 31.94,
+      "base_range_ms": [
+        31.41,
+        34.78
+      ],
+      "head_ms": 18.46,
+      "head_range_ms": [
+        18.2,
+        19.5
+      ],
+      "change_pct": -42.21,
+      "base_rel_fp32": 0.01235,
+      "head_rel_fp32": 0.01213,
+      "head_rel_base": 0.0077,
+      "bitwise_equal": false
+    },
+    {
+      "call": "t2i480-0",
+      "base_ms": 79.17,
+      "base_range_ms": [
+        78.42,
+        81.87
+      ],
+      "head_ms": 40.86,
+      "head_range_ms": [
+        38.25,
+        42.21
+      ],
+      "change_pct": -48.39,
+      "base_rel_fp32": 0.01294,
+      "head_rel_fp32": 0.01274,
+      "head_rel_base": 0.00849,
+      "bitwise_equal": false
+    },
+    {
+      "call": "t2i480-1",
+      "base_ms": 78.12,
+      "base_range_ms": [
+        77.13,
+        79.28
+      ],
+      "head_ms": 40.16,
+      "head_range_ms": [
+        38.24,
+        44.45
+      ],
+      "change_pct": -48.59,
+      "base_rel_fp32": 0.01264,
+      "head_rel_fp32": 0.01244,
+      "head_rel_base": 0.00751,
+      "bitwise_equal": false
+    },
+    {
+      "call": "t2v480_93-0",
+      "base_ms": 2655.85,
+      "base_range_ms": [
+        2646.09,
+        2671.5
+      ],
+      "head_ms": 709.67,
+      "head_range_ms": [
+        707.0,
+        717.04
+      ],
+      "change_pct": -73.28,
+      "base_rel_fp32": 0.01541,
+      "head_rel_fp32": 0.01374,
+      "head_rel_base": 0.01235,
+      "bitwise_equal": false
+    },
+    {
+      "call": "t2v480_93-1",
+      "base_ms": 2659.2,
+      "base_range_ms": [
+        2653.68,
+        2697.17
+      ],
+      "head_ms": 721.1,
+      "head_range_ms": [
+        714.62,
+        729.57
+      ],
+      "change_pct": -72.88,
+      "base_rel_fp32": 0.01442,
+      "head_rel_fp32": 0.01431,
+      "head_rel_base": 0.0123,
+      "bitwise_equal": false
+    }
+  ],
+  "packages": {
+    "torch": "2.13.0",
+    "neuronx-cc": "2.28.7631.0+8f7b0cf5",
+    "transformers": "5.17.0",
+    "accelerate": "1.16.0",
+    "vllm": "0.29.0",
+    "vllm-neuron": "0.29.0.1.2.0"
+  },
+  "checks": {
+    "every_call_measured_every_round": true,
+    "head_error_vs_fp32_at_most_1.1x_base": true,
+    "head_agrees_with_base_on_every_timed_call": true,
+    "ranks_hold_identical_states": true,
+    "scripts_match_checkout": true
+  },
+  "scripts_sha256": {
+    "ab.sh": "176467e284a6d5d41bf52bb7dbbb288c4be1ea96f888ceb34f9823590be3c4bc",
+    "bench.py": "d167cbc5ea130b52747fc9acd3631fc258018eb6ce2a34465a54df39103d1bf7",
+    "gold.py": "ec2a37fde73a2c46e19d6e6dab52ffa871b0ebe5488175056269c5cf8ef2aac0",
+    "result.py": "bb82d73864156ba076cf9055b506ac679f9b8bb4ebf6b6ea07caffd514fed609",
+    "requirements.txt": "46e185ae95dec8357db71be7b75b286abcfcc92f5d3d17f55051f5076dd36461",
+    "result_line.py": "7e54c1a70e95064a9dd101f98bb80dad6deda19f3189946d736182a67db2559f"
+  },
+  "passed": true
+}

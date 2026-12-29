@@ -12,6 +12,7 @@ It carries no model or kernel code of its own (see [model-support-policy.md](../
 | `gold.py` | FP32 outputs of the captured calls from merlin's CPU reference |
 | `bench.py` | One process group for one commit: runs every call and times it |
 | `result.py` | Combines the rounds into the result and its checks |
+| `results/` | Result files of the verified runs |
 
 ## What is measured
 
@@ -60,4 +61,14 @@ A head that is slower still passes: read `change_pct`.
 
 ## Verified environment
 
-No run is recorded yet.
+The head of this run is a stack of three commits on a fork of merlin that are not upstream: less host work per call, an NKI attention kernel for the Generator (`COSMOS3_GEN_ATTN_NKI=1`) and BF16 all-reduces (`COSMOS3_GEN_AR_BF16=1`, which trades some accuracy for time). To repeat it, add to the block under [Run](#run):
+
+```bash
+export MERLIN_HEAD_REPO=https://github.com/littlemex/merlin.git
+export MERLIN_HEAD=b70d807f0f9866b03645fc454988950b86c01c148d7e93b2181f4332a276036c
+export HEAD_FLAGS=COSMOS3_GEN_ATTN_NKI=1,COSMOS3_GEN_AR_BF16=1
+```
+
+| Date | Neuron SDK | Image | Instance | Orchestrator | Upstream | Result | Verified in |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | 2.33 (`neuronx-cc` 2.28.7631.0+8f7b0cf5) | `pytorch-inference-vllm-neuronx@sha256:b9a9015b…` | `trn2.3xlarge`, 1 node, Spot | Amazon EKS 1.36 | merlin `305ac2a5529e` (base) vs `b70d807f0f98` (head) | one transformer call, conditional pass: 93 frames 2656 to 710 ms (-73%), 480p image 79 to 41 ms (-48%), 256p image 32 to 18 ms (-44%); error against FP32 no larger than base's on all six calls; all checks passed; 38 minutes: [result](./results/2026-12-29/merlin-cosmos3-nano-gen-call-result.json) | commit `a8107436` (`tree_clean: true`) |
