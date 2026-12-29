@@ -1,0 +1,27 @@
+# vibesys on merlin's Ergo prefill kernel. Build from the repository root:
+#   docker build -f examples/use-cases/vibesys-trn2/Dockerfile.merlin .
+# The base is the image merlin's Ergo Dockerfile builds on (Neuron SDK 2.33).
+FROM public.ecr.aws/neuron/pytorch-inference-vllm-neuronx@sha256:b9a9015b75a0fe6a2e46cce4c355f032979f507054ba33716e10b945d971e49b
+ARG MERLIN_REPO=https://github.com/uw-syfi/merlin.git
+# Head of uw-syfi/merlin#223.
+ARG MERLIN_REF=pull/223/head
+# merlin is a SHA-256 repository.
+ARG MERLIN_COMMIT=bd6910406ed1606c12dcf8297bcef3784d7b0140173e638173b277a2bddeff1e
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --chmod=755 examples/use-cases/vibesys-trn2/setup.sh examples/use-cases/vibesys-trn2/run-vibesys.sh /opt/vibesys-trn2/
+COPY examples/use-cases/vibesys-trn2/patches /opt/vibesys-trn2/patches
+RUN PREFIX=/opt/vibesys-trn2 /opt/vibesys-trn2/setup.sh
+COPY micro-benchmarks/merlin-ergo-moe-prefill/bench.py /opt/vibesys-trn2/bench.py
+COPY examples/use-cases/vibesys-trn2/tasks/merlin-ergo-moe-prefill /opt/vibesys-trn2/merlin-ergo-moe-prefill
+# /opt/merlin-base: the pristine checkout with the task committed on top. The agent works on a copy.
+RUN git init -q --object-format=sha256 /opt/merlin-base && cd /opt/merlin-base \
+ && git fetch -q --depth 1 "$MERLIN_REPO" "$MERLIN_REF" && git checkout -q -b main FETCH_HEAD \
+ && test "$(git rev-parse HEAD)" = "$MERLIN_COMMIT" \
+ && t=.vibesys/tasks/ergo-moe-prefill-1chip && mkdir -p $t \
+ && cp /opt/vibesys-trn2/merlin-ergo-moe-prefill/vibesys.input.toml /opt/vibesys-trn2/merlin-ergo-moe-prefill/objectives.toml /opt/vibesys-trn2/merlin-ergo-moe-prefill/OBJECTIVE.md $t/ \
+ && git add -A && git -c user.name=vibesys -c user.email=vibesys@example.invalid commit -qm "vibesys task: ergo-moe-prefill-1chip" \
+ && chmod -R a+rX /opt/merlin-base && git config --system --add safe.directory '*'
+ENV HOME=/home/ubuntu
+USER 1000
+WORKDIR /home/ubuntu

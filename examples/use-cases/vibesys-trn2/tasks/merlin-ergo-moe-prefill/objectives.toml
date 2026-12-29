@@ -1,0 +1,7 @@
+# Candidate time over the pristine kernel's on the served path (geometric mean); lower is better.
+[[objective]]
+name = "time_ratio"
+direction = "min"
+
+[pareto]
+relative_noise = 0.01
