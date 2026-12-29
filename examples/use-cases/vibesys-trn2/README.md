@@ -140,7 +140,7 @@ it produced belongs to merlin and is not kept here.
 - **`Claude Code ... does not support this model; version ... or newer is required`** (HTTP 400 on the first real call,
   while a plain `curl` to the same endpoint works): the client is too old for the model. Raise `CLAUDE_VERSION` and
   `CLAUDE_SHA512` in `setup.sh`.
-- **A headless agent exits 0 having done nothing**: the script fails unless the result branch exists.
+- **A headless agent exits 0 having done nothing**: the script fails (exit 1) unless the result branch exists. The branch starts at the base commit, so a run that promoted nothing ends with exit 3 and the file `no-gain` instead of `done`.
 
 ## Limits
 

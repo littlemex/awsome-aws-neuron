@@ -56,6 +56,7 @@ claude plugin install vibesys@vibesys
 claude plugin install vibesys-kernels-trainium@vibesys
 
 cd "$WORK"
+base=$(git rev-parse HEAD)
 date -u +%FT%TZ > "$OUT/started"
 set +e
 timeout "${HARD_LIMIT:-150m}" claude -p "/vibesys:optimize $TASK $MODE_FLAGS --budget time $BUDGET --fanout $FANOUT" \
@@ -67,11 +68,17 @@ rm -f "$OUT/done" "$OUT/failed"
 git -C "$WORK" bundle create "$OUT/result.bundle" --all
 git -C "$WORK" log --all --format='%h %ci %d %s' > "$OUT/result-log.txt"
 "$VIBESYS_CLI" --help > "$OUT/cli-help.txt" 2>&1 || true
-# A headless agent exits 0 even when it did nothing: the result branch is what counts.
-if git -C "$WORK" rev-parse -q --verify "refs/heads/vibesys/result/$TASK" >/dev/null; then
-  touch "$OUT/done"
-else
+# A headless agent exits 0 even when it did nothing, and the result branch exists before anything was
+# gained: it starts at the base commit. Only a branch that moved is a result.
+rm -f "$OUT/no-gain"
+"$VIBESYS_CLI" result --json --task "$TASK" > "$OUT/result.json" 2> "$OUT/result.stderr" || true
+if ! head=$(git -C "$WORK" rev-parse -q --verify "refs/heads/vibesys/result/$TASK"); then
   echo "no result branch vibesys/result/$TASK" >&2
   touch "$OUT/failed"
   exit 1
+elif [ "$head" = "$base" ]; then
+  echo "no gain: vibesys/result/$TASK is still the base commit $base; the agent's report is in claude.jsonl" >&2
+  touch "$OUT/no-gain"
+  exit 3
 fi
+touch "$OUT/done"
