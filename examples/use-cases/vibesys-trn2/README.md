@@ -149,6 +149,9 @@ against the one-line change. The kernel gets faster, but planning the merge cost
   `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`.
 - **A headless agent exits 0 having done nothing**: the result branch starts at the base commit, so
   `run-vibesys.sh` ends with exit 1 when there is no branch and 3 when it did not move.
+- **A run ends early after a progress report**: headless Claude Code (seen with 2.1.348) exits when the lead has no background
+  command of its own, and stops those of its workers. `run-vibesys.sh` resumes the session until the final report, or until
+  15 minutes before the end of the budget; `turns.txt` in `$OUT` lists the turns.
 
 The agent runs with `--dangerously-skip-permissions`. Give the Pod nothing you would not give the model: no service
 account token, no cloud credential, and block instance metadata.
