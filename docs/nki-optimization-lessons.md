@@ -30,7 +30,7 @@ for a short pre-flight checklist that packages this document for agent use, and
 [`docs/nki-lessons/`](./nki-lessons/) for the machine-readable twin of every
 lesson below — one YAML record per lesson, with the exact hardware and
 software versions it was measured on, and every number's evidence in a fixed,
-schema-validated shape. Every number in lessons 1–14 below has a matching
+schema-validated shape. Every number in lessons 1–15 below has a matching
 evidence entry in that directory; the appendix is the one exception — its
 figures are summary/derived numbers rather than single lesson evidence
 entries, and it says explicitly which parts are internal estimates rather
@@ -63,6 +63,7 @@ machine-readable twin under `docs/neuron-measurement-method/`.
 | [12](#12-a-correct-fully-fused-nki-kernel-can-still-be-slower-than-the-compilers-own-default-lowering) | A hand-fused attention+MLP+collectives kernel was numerically correct and its isolated call time showed no problem, but it measured clearly slower than the default (no-custom-kernel) path on the full production graph | Correctness and a clean isolated call time are not evidence of a production win; decide with a full-graph A/B against the no-custom-kernel default |
 | [13](#13-stale-device-holding-processes-make-the-next-device-touching-task-fail-at-init-preflight-and-process-group-cleanup-fix-it) | A device-touching task failed on a port collision caused by another job still holding resources from an earlier, unrelated run | Preflight the device/ports for holding PIDs before starting a device-touching step, and isolate each step into its own process group so a cancelled run only cleans up after itself |
 | [14](#14-a-square-test-shape-can-hide-a-weight-layout-transpose-orientation-bug-that-shape-checking-alone-would-not-catch) | A kernel compiled and ran cleanly but produced near-zero-correlation output, because a weight tensor's [in,out] vs. [out,in] layout was swapped and the square verification shape (1024×1024) could not surface this via a shape error | Assert the expected weight layout explicitly, prefer a non-square verification shape for layout-sensitive kernels, and always check numerical correctness before trusting a performance number |
+| [15](#15-the-nki-compile-cache-keys-a-kernel-on-its-entry-functions-source-only) | An edit in a helper function of a kernel changed neither its time nor its output, because the compile cache returned the kernel compiled before the edit | Give every version of the kernel sources its own `NEURON_LIBTORCH_CACHE_ROOT` |
 
 ## 1. A full readback can look like an HBM bandwidth wall
 
@@ -903,6 +904,36 @@ square tensor has the identical shape.
   against a CPU reference) before trusting any performance number from a
   kernel, even one that compiled and ran without error — that check, not
   the compiler, is what actually caught this bug.
+
+## 15. The NKI compile cache keys a kernel on its entry function's source only
+
+*Structured record: [`docs/nki-lessons/15-compile-cache-keys-entry-function-only.yaml`](./nki-lessons/15-compile-cache-keys-entry-function-only.yaml)*
+
+**Symptom.** Two edited versions of an attention kernel timed exactly like the
+unedited one. The edits were in helper functions that the kernel's entry
+function calls, and all versions shared one persistent compile cache.
+
+**Root cause.** `libtorch_neuronx_lite/nki/nki_cache.py` puts the entry
+function's name and `inspect.getsource()` text into the cache key, with the
+argument shapes, the grid and the tool versions. Helpers and module constants
+are not in the key, so an edit there finds the old entry and the old kernel
+runs. **Measured** on one kernel call (9472 queries, 9600 keys): the edited
+source took 14.89 ms with the shared cache and 10.49 ms with its own; the
+unedited kernel takes 14.80 ms.
+
+**How to detect it.** A kernel edit that changes neither the time nor one
+output bit. Run it again with an empty `NEURON_LIBTORCH_CACHE_ROOT`. This is a
+common way to break measurement rule 8,
+[prove the variant reaches the kernel](./neuron-measurement-method.md).
+
+**What to do.**
+
+- Name the cache directory by a hash of the kernel's source files, or start
+  every version with an empty one.
+- One fixed directory per side of an A/B is not enough when the candidate
+  changes between runs, as it does in an optimization loop.
+- Discard timings taken with a shared cache for edits outside the entry
+  function: they describe the old kernel.
 
 ## General-purpose optimization know-how
 

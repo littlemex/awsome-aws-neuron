@@ -1,6 +1,7 @@
 """A/B of merlin's moe_ep_prefill: the pristine kernel files (BASE) against a candidate's, with the bench
 of micro-benchmarks/merlin-ergo-moe-prefill. Only the files of KERNELS are taken from the candidate;
 bench, inputs, table builder and everything else come from BASE."""
+import hashlib
 import json
 import os
 import shutil
@@ -29,6 +30,15 @@ def candidate_tree(candidate):
     return tree
 
 
+def cache_dir(side, tree):
+    """The compile cache of one side. The NKI cache keys a kernel on the source text of its entry function only, so an
+    edit in a helper would silently run the kernel of an earlier candidate: every set of kernel files gets its own."""
+    if side == "base":
+        return CACHE / side
+    h = hashlib.sha256(b"".join((tree / OPS / name).read_bytes() for name in KERNELS))
+    return CACHE / f"{side}-{h.hexdigest()[:16]}"
+
+
 def run(candidate, *, rounds, cases, wfmt, iters, timeout=3000):
     """{config: {base_us, head_us, ..., change_pct, bitwise_equal}} over alternating rounds."""
     import torch
@@ -42,7 +52,7 @@ def run(candidate, *, rounds, cases, wfmt, iters, timeout=3000):
             out = work / f"r{r}-{side}.json"
             env = dict(os.environ, PYTHONPATH=str(tree), SIDE=side, OUT=str(out), OUTS_DIR=str(work / "outs"),
                        CASES=cases, WFMT=wfmt, ITERS=str(iters),
-                       NEURON_LIBTORCH_CACHE_ROOT=str(CACHE / side),
+                       NEURON_LIBTORCH_CACHE_ROOT=str(cache_dir(side, tree)),
                        NEURON_RT_DISABLE_EXECUTION_BARRIER="1")
             env.setdefault("NEURON_RT_VISIBLE_CORES", "0")
             env.setdefault("NEURON_RT_ROOT_COMM_ID", "127.0.0.1:62182")

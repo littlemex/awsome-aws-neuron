@@ -1,0 +1,61 @@
+id: "compile-cache-keys-entry-function-only"
+title: "The NKI compile cache keys a kernel on its entry function's source only: an edit in a helper runs the old kernel"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "2.33 (pytorch-inference-vllm-neuronx image, sha256:b9a9015b...)"
+  neuronx_cc: "2.28.7631.0+8f7b0cf5"
+  nki: "0.7.0+37713544100.gfede04bb"
+  torch: "2.13.0"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch-neuronx-lite 2.13.0.1.0.3112+653bc48f; torch_neuronx not used by this stack"
+  vllm_neuron: "not used by this measurement"
+  os_ami: "unknown"
+
+date_measured: "2026-12-29"
+
+symptom: >
+  Two edited versions of an NKI attention kernel timed exactly like the
+  unedited one, and gave the same outputs. The edits were real, but they were
+  in helper functions called by the kernel's entry function, and all versions
+  shared one persistent compile cache.
+
+root_cause: >
+  libtorch_neuronx_lite/nki/nki_cache.py builds the cache key from the entry
+  function's file name, qualified name and inspect.getsource() text, the
+  argument shapes and types, the grid, the platform and the tool versions.
+  Helper functions and module constants the entry function uses are not in the
+  key. When only those change, the key is the same and the previously compiled
+  kernel is loaded.
+
+detection: >
+  A kernel edit that changes neither the time nor a single output bit. Repeat
+  the run with an empty NEURON_LIBTORCH_CACHE_ROOT: if the time or the output
+  now changes, the earlier run used the old kernel.
+
+fix_or_workaround: >
+  Give every version of the kernel sources its own NEURON_LIBTORCH_CACHE_ROOT,
+  for example named by a hash of the source files. A fixed cache directory per
+  side of an A/B is not enough when the candidate changes between runs. A
+  fresh cache per run also works and costs the compile time.
+
+evidence:
+  - kind: "measured"
+    value: "14.89 ms with the shared cache, 10.49 ms with its own cache; unedited kernel 14.80 ms"
+    unit: "ms, one kernel call on one layer's captured inputs (9472 queries, 9600 keys)"
+    how_measured: "the same edited source timed twice, once in a cache directory shared with the unedited kernel and once in its own (median, tiny-readback: one element of the output); the entry function's text is identical in both sources, only helpers differ"
+    ref: "vibesys run cosmos3-gen-attn, jobs j10 (shared) and j13 (own), variant v2"
+  - kind: "measured"
+    value: "source_hash = sha256(inspect.getsource(func))"
+    unit: "n/a"
+    how_measured: "read in the installed libtorch_neuronx_lite/nki/nki_cache.py, functions _hash_kernel_source and its caller"
+    ref: "libtorch-neuronx-lite 2.13.0.1.0.3112"
+
+related: ["isolated-bench-not-transferable"]
+open_questions:
+  - "Whether later libtorch-neuronx-lite releases include the helpers' source in the key was not checked."
