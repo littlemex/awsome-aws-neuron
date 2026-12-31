@@ -1,0 +1,62 @@
+id: "alternating-runs-and-welch-interval"
+title: "Never call a result faster, cheaper, or a gain from one run per side; require at least three independent, alternating runs per side and a Welch 95% interval excluding zero"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "unknown"
+  torch: "unknown"
+  torch_neuronx_or_libtorch_neuronx_lite: "unknown"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+
+date_measured: "2026-12-31"
+
+statement: >
+  Before describing a change as faster, cheaper, or a gain, run at least
+  three independent repetitions of both the baseline and the candidate,
+  interleaved in alternating order (baseline, candidate, baseline,
+  candidate, ...) rather than run back to back, and compute a two-sided
+  Welch's t-test 95% confidence interval on the difference. Only claim a
+  gain when that interval excludes zero; report the interval itself, not
+  only a median and a range.
+
+rationale: >
+  Differences of one run each were called "faster" or "cheaper" in this
+  session before this rule was adopted, including for a busy-chip cost
+  estimate and a driver performance-profile comparison, with no interval
+  to say whether the difference exceeded the chip's own run-to-run
+  variation. Once alternating runs and a Welch interval were required,
+  one comparison that looked like a gain under a weaker reporting method
+  -- three runs per side, not alternated, median and range only --
+  produced a 189-frame interval of [-32.7, +1.2] ms, which includes
+  zero: no gain was claimed at that length even though the sample mean
+  was lower, while the same code's 93-frame result, at -20.6 ms [-26.7,
+  -14.5] ms, did clear the bar. A separate, seven-run alternating
+  comparison of two driver performance profiles produced intervals of
+  [-2.79, -2.24] s and [-7.77, -6.42] s, both clearly excluding zero,
+  and is the only profile comparison in this session trusted as a real
+  gain rather than a single favorable run.
+
+evidence:
+  - kind: "measured"
+    value: "93 frames: -20.6 ms [-26.7, -14.5], p=0.004, gain; 189 frames: -15.7 ms [-32.7, +1.2], p=0.057, not significant, no gain claimed"
+    unit: "ms per call; Welch 95% confidence interval; p-value"
+    how_measured: "sync method not stated in the source record: three alternating runs per side, each after 3 minutes of load"
+    ref: "round 5 verification, three alternating runs per side"
+  - kind: "measured"
+    value: "93 frames: -2.51 s [-2.79, -2.24], p=4e-6; 189 frames: -7.09 s [-7.77, -6.42], p=1.5e-6, both gains"
+    unit: "seconds per clip; Welch 95% confidence interval; p-value"
+    how_measured: "seven alternating runs (order 0 2 0 2 0 2 0) comparing two driver performance profiles"
+    ref: "ckpt/profiles-final/"
+
+related: ["undocumented-performance-profiles"]
+open_questions:
+  - "Three runs per side rests on Welch's normal-distribution assumption; a distribution-free rank test cannot reach a 95% bound with only three samples per side, so the normal assumption is load-bearing, not merely convenient, for the three-run comparisons above."

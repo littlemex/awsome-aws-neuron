@@ -88,6 +88,38 @@ to the specific lesson(s) that rule's evidence lives in.
    that never reached the compiled kernel is bitwise equal and just as
    fast, which looks exactly like an exact change that gained nothing. See
    [`docs/neuron-measurement-method/08-prove-the-variant-reaches-the-kernel.yaml`](./neuron-measurement-method/08-prove-the-variant-reaches-the-kernel.yaml).
+9. **Measure a busy chip's cost over sustained load, and drop the settling
+   window.** Before reporting the cost of a workload meant to run
+   continuously, measure it over a continuous run of at least five to ten
+   minutes on the target chip, discard the samples from the initial
+   settling window, and report the settled mean power for that window
+   alongside the time. A single isolated request, or a warm-up shorter than
+   the chip's slower throttle stage, measures a cooler, unrepresentative
+   chip state: every per-request cost measured on a single, isolated
+   request in this session came out about 15% lower than the true cost of
+   the same work measured on a continuously busy chip. See
+   [`docs/neuron-measurement-method/09-busy-chip-needs-sustained-load.yaml`](./neuron-measurement-method/09-busy-chip-needs-sustained-load.yaml)
+   and lesson [17](./nki-optimization-lessons.md#17-a-busy-trn2-chip-throttles-in-two-stages).
+10. **Never call a result faster, cheaper, or a gain from one run per
+    side.** Require at least three independent repetitions of both the
+    baseline and the candidate, interleaved in alternating order rather
+    than run back to back, and compute a two-sided Welch's t-test 95%
+    confidence interval on the difference. Only claim a gain when that
+    interval excludes zero, and report the interval itself, not only a
+    median and a range — one comparison in this session looked like a gain
+    under a weaker reporting method but produced an interval that included
+    zero once measured this way, and a gain was correctly not claimed. See
+    [`docs/neuron-measurement-method/10-alternating-runs-and-welch-interval.yaml`](./neuron-measurement-method/10-alternating-runs-and-welch-interval.yaml)
+    and lesson [18](./nki-optimization-lessons.md#18-the-neuron-driver-has-undocumented-settable-performance-profiles).
+11. **An accuracy gate must not float with the candidate's own output.**
+    When a gate is stated as "no worse than K times a reference
+    implementation's own error," recompute that reference fresh from a
+    fixed external source every time the gate is checked — never from the
+    candidate's own current best or a prior round's output, either of
+    which can itself have moved since the gate was last satisfied. A gate
+    computed this way in this session silently widened round over round
+    before it was caught. See
+    [`docs/neuron-measurement-method/11-accuracy-gate-must-not-float.yaml`](./neuron-measurement-method/11-accuracy-gate-must-not-float.yaml).
 
 ## Toward a tool
 

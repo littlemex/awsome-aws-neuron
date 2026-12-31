@@ -1,0 +1,81 @@
+id: "neff-cache-key-includes-source-locations"
+title: "The NEFF compile-cache key hashes a module's source locations: the same code at a different path, or with an unrelated comment line added, recompiles"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.28.7631.0+8f7b0cf5"
+  nki: "0.7.0+37713544100.gfede04bb"
+  torch: "2.13.0"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite 2.13.0.1.0.3112"
+  vllm_neuron: "not used by this measurement"
+  os_ami: "unknown"
+
+date_measured: "2026-12-29"
+
+symptom: >
+  Every Pod recompiled the VAE decoder's NKI kernels (about 17 minutes
+  each time) even though a persistent cache already held 26 compiled
+  graphs from an earlier Pod, and nothing in the kernel's own source had
+  changed between Pods.
+
+root_cause: >
+  libtorch_neuronx_lite 2.13.0.1.0.3112's compile backend
+  (_compiler/neuron_dynamo_backend/compile.py, _content_key) builds the
+  cache key from the SHA-256 of the compiled module's bytes, and those
+  bytes embed each function's source file path and line numbers, not
+  only its text. A module compiled from one checkout directory therefore
+  gets a different key than the functionally identical module compiled
+  from another directory, or from the same directory with one unrelated
+  comment line added above the function -- and a differently-keyed
+  module recompiles from scratch, even though the compiled instructions
+  would have been identical.
+
+detection: >
+  Compile the same function (no device needed) from two different
+  directories, and separately with one unrelated comment line added
+  above it: three trivially different source locations gave three
+  different keys (759ec4f2, 15c52c9f, bb7a9c56); stripping the source
+  locations before hashing (strip-debuginfo) collapsed all three to the
+  same key (8fd00d80).
+
+fix_or_workaround: >
+  Compile from one fixed, shared path across every checkout that is
+  meant to share a cache, or strip source locations from the module
+  before it is hashed into the cache key. Verify a locations-stripped
+  build still produces a NEFF the same size as the original before
+  trusting it for a measurement: an early, locations-stripped build in
+  this session produced NEFFs 34%, 41% and 5% larger for three of the
+  larger graphs and was not used for any reported result. When two
+  source versions of the same kernel (not just two checkouts of the same
+  version) must share a directory, still give each version its own
+  cache root -- see lesson 15, a different failure mode of the same
+  cache.
+
+evidence:
+  - kind: "measured"
+    value: "18 of 26 saved graphs recompiled in one Pod by 12:54 UTC; recompiled NEFF sizes within 0.1% of the saved ones"
+    unit: "count of NEFF files; percent size difference"
+    how_measured: "read from the Pod's own compile log and the saved cache's manifest, comparing file counts and sizes before and after the preflight run"
+    ref: "vibesys VAE run, Pod mounted at /work/t-vae"
+  - kind: "measured"
+    value: "three keys (759ec4f2, 15c52c9f, bb7a9c56) for the same function at a different path / with one added comment line; one key (8fd00d80) once source locations are stripped before hashing"
+    unit: "cache key (first 8 hex characters)"
+    how_measured: "offline, no device: hashed the installed library's own _content_key function output for one small function compiled from different locations"
+    ref: "libtorch_neuronx_lite 2.13.0.1.0.3112, _compiler/neuron_dynamo_backend/compile.py"
+  - kind: "measured"
+    value: "22 minutes for one side alone before the fix; 3.5 minutes for both sides together after keeping the original module bytes beside its NEFF and resubmitting those bytes from another path"
+    unit: "minutes, one Pod's preflight check of an unchanged seed"
+    how_measured: "sync method not stated: this is a whole-preflight wall-clock duration, not a per-call device timing"
+    ref: "next Pod's preflight after the fix was applied"
+
+related: ["compile-cache-keys-entry-function-only"]
+open_questions:
+  - "Whether merlin's own server and this repository's benchmark/example still bake the absolute path into the key was not re-checked after the fix; both run from a fixed path, so only a real source edit should force a recompile there, but this was not independently verified."
+  - "A fix at the Neuron SDK level (hash the compiled module without its source locations) was drafted but not sent to AWS."

@@ -1,0 +1,54 @@
+id: "busy-chip-needs-sustained-load"
+title: "Measure a busy chip's cost over at least five to ten minutes of continuous load, and drop the settling window, before trusting a sustained-cost number"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "unknown"
+  torch: "unknown"
+  torch_neuronx_or_libtorch_neuronx_lite: "unknown"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+  driver: "2.32.27"
+
+date_measured: "2026-12-30/2026-12-31"
+
+statement: >
+  Before reporting the cost of a workload meant to run continuously (a
+  queue, a server, a cost-per-unit estimate), measure it over a
+  continuous run of at least five to ten minutes on the target chip,
+  discard the samples from the initial settling window (about three
+  minutes in this session), and report the settled mean power for that
+  window alongside the time. A single isolated request, or a warm-up
+  shorter than the chip's slower throttle stage, measures a cooler,
+  unrepresentative chip state and understates the real sustained cost.
+
+rationale: >
+  A 20-second untimed warm-up, added specifically to clear an earlier,
+  faster-settling throttle effect, cleared only that one stage. A
+  slower, minutes-scale averaged power budget kept clip times climbing
+  for several more minutes after the warm-up ended (see the two-stage
+  power throttle lesson), and every per-request cost measured on a
+  single, isolated request in this session came out about 15% lower
+  than the true cost of the same work measured on a continuously busy
+  chip. Only a continuous run long enough to pass through both throttle
+  stages, with the settling window dropped before averaging, reports
+  the number a sustained workload will actually see.
+
+evidence:
+  - kind: "measured"
+    value: "clip time 29.4 -> 34.6 s and 82.5 -> 94.8 s at two clip lengths, settling after about 3 minutes; single-request costs for the same work were about 15% lower than the settled, continuous-load cost"
+    unit: "seconds per clip; percent difference"
+    how_measured: "one power/throttle-reason sample per second read from sysfs through a continuous run of 14 and 8 back-to-back clips"
+    ref: "soak report, saved alongside the per-second sample log"
+
+related: ["trn2-two-stage-power-throttle"]
+open_questions:
+  - "The minimum safe continuous-run length for workloads much longer or shorter than a 93/189-frame clip was not determined; five to ten minutes is this session's own margin above the roughly 3-minute settling window observed, not a measured minimum."

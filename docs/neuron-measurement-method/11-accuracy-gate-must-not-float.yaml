@@ -1,0 +1,57 @@
+id: "accuracy-gate-must-not-float"
+title: "An accuracy gate stated as a multiple of a reference's error must recompute that reference from a fixed external source every time, not from the candidate's own prior round"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge (the gated candidate runs here; the accuracy reference itself is simulated on CPU)"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "unknown"
+  torch: "unknown"
+  torch_neuronx_or_libtorch_neuronx_lite: "unknown"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+
+date_measured: "2026-12-30/2026-12-31"
+
+statement: >
+  When an accuracy or error gate is stated as "no worse than K times a
+  reference implementation's own error," recompute that reference fresh
+  from a fixed external source (a vendor's published recipe, run once,
+  in isolation) every time the gate is checked. Do not compute it from
+  the candidate's own current best, a prior round's output, or any value
+  that could itself have moved since the gate was last satisfied --
+  otherwise the allowed error can creep upward round over round without
+  any single round's check ever firing.
+
+rationale: >
+  A task's stated rule was "at most 1.10x the error of NVIDIA's own FP8
+  recipe." The check that was actually implemented computed 1.10x the
+  larger of the recipe's error and a second, self-referential value;
+  from one round onward that second value was itself an FP8 variant
+  with a larger error than the recipe (0.0185 against the recipe's
+  0.0171), so the check silently allowed 0.0204 instead of the stated
+  0.0188, and would have allowed more again after every further round.
+  No promoted result in this session actually exceeded the stated 1.10x
+  limit, but one candidate with error 0.01899 (above the stated 0.0188,
+  below what the looser check would have allowed) was correctly
+  withheld only because a person read the task text directly instead of
+  trusting the check. The fix computes the gate from NVIDIA's own
+  recipe alone, recomputed once per clip length, and does not move
+  between rounds.
+
+evidence:
+  - kind: "measured"
+    value: "self-referential check would have allowed 0.0204 against a stated limit of 0.0188; one candidate at error 0.01899 was withheld on the stated limit, not the looser implemented one"
+    unit: "error (relative, dimensionless, same metric as the task's own accuracy check)"
+    how_measured: "quoted-spec: comparing the task text's stated rule against the implemented check's actual formula and its inputs across rounds"
+    ref: "accuracy check, corrected version used from round 4's verifier onward"
+
+related: []
+open_questions:
+  - "At 189 frames, NVIDIA's own recipe error was not available until it was computed separately on CPU; until then the interim limit was relative to an earlier round's own error rather than the recipe, which is the same class of risk this rule warns against, narrowed to one clip length and one known gap."

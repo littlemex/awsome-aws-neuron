@@ -1,0 +1,87 @@
+id: "undocumented-performance-profiles"
+title: "The Neuron driver has undocumented, settable performance profiles that persist across jobs on the same chip; one profile measurably beats the default on a power-limited workload"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "unknown"
+  torch: "unknown"
+  torch_neuronx_or_libtorch_neuronx_lite: "unknown"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+  driver: "2.32.27"
+
+date_measured: "2026-12-31"
+
+symptom: >
+  A busy, power-limited chip's clip time differed by more than any
+  recent kernel change had produced, depending on a setting that is not
+  part of the Neuron SDK's documented configuration surface and is not
+  reset between jobs.
+
+root_cause: >
+  The driver (2.32.27 in this session) exposes up to 256 "performance
+  profile" numbers through its firmware, of which this chip's firmware
+  listed 16 as available (0-8, 10-16); the default is 0, and
+  /sys/class/neuron_device/current_perf_profile reports whichever one is
+  currently active. A profile is changed with an ioctl on /dev/neuron0
+  (list: 0xc0244e86, get: 0xc0084e84, set: 0x40084e7f), takes about 74
+  seconds to take effect, is refused while any process holds the device,
+  and otherwise needs no special privilege: any container with access to
+  the device can change the profile for whichever job uses the chip
+  next, and the change persists through a later runtime start. What each
+  numbered profile actually does is not in the driver's own source and
+  is not documented by AWS.
+
+detection: >
+  Read /sys/class/neuron_device/current_perf_profile before trusting a
+  comparison between two benchmark runs on the same chip, especially
+  across jobs or containers: a profile set by an earlier job silently
+  carries over, and nothing else in the stack reports it.
+
+fix_or_workaround: >
+  Record current_perf_profile with every benchmark result, and check
+  (or force) it to 0 at the start of a job that has not deliberately
+  chosen otherwise. Profile 2 measured faster than the default on this
+  power-limited workload with no change to the output: seven alternating
+  runs (profile order 0 2 0 2 0 2 0) gave 33.20 -> 30.68 s at one clip
+  length and 92.19 -> 85.10 s at another, both 95% confidence intervals
+  excluding zero, with every output bit-identical between profiles. Mean
+  power under profile 2 still sits at 99-100% of budget, so the profile
+  is not bypassing the power limit described in the two-stage throttle
+  lesson -- it does more useful work per watt within the same budget.
+  Exploratory single runs at other profile numbers (1: 32.0 s; 8: 35.3 s;
+  16: 35.9 s) were all worse than profile 2 for this workload, so the
+  better number is not predictable from the profile index alone and has
+  to be measured for the workload at hand. Reset to profile 0 after use,
+  and never set a profile while another job may be running on the same
+  chip.
+
+evidence:
+  - kind: "measured"
+    value: "93 frames: 33.20 s (sd 0.18, n=4, profile 0) vs 30.68 s (sd 0.10, n=3, profile 2), difference -2.51 s [-2.79, -2.24], p=4e-6; 189 frames: 92.19 s (sd 0.42, n=4) vs 85.10 s (sd 0.26, n=3), difference -7.09 s [-7.77, -6.42], p=1.5e-6"
+    unit: "seconds per clip; Welch 95% confidence interval"
+    how_measured: "seven alternating runs (order 0 2 0 2 0 2 0) of a busy chip, settled window only; frames and transformer outputs checked bit-equal between profiles"
+    ref: "ckpt/profiles-final/, round 5's verified code"
+  - kind: "measured"
+    value: "profile 1: 32.0 s; profile 8: 35.3 s; profile 16: 35.9 s (all at the same clip length as the 33.20/30.68 s pair above)"
+    unit: "seconds per clip"
+    how_measured: "sync method not stated: one exploratory run per profile, not alternated or repeated"
+    ref: "exploratory trials before the seven-run final comparison"
+  - kind: "quoted"
+    value: "ioctl set takes about 74 seconds; refused while a process holds the device"
+    unit: "seconds; pass/fail"
+    how_measured: "quoted-spec: observed behavior of the driver's own ioctl handler, not an independent timing study"
+    ref: "eval/perfprofile.py, ioctl 0x40084e7f"
+
+related: ["trn2-two-stage-power-throttle", "alternating-runs-and-welch-interval"]
+open_questions:
+  - "What each numbered profile does internally is not in the driver's source and was not explained by AWS at the time of this measurement; a question asking which numbers are meaningful and supported on trn2.3xlarge was drafted but not sent."
+  - "Only 93- and 189-frame clips under one workload were tried; behavior at other workloads or longer sustained loads under a non-zero profile is untested."

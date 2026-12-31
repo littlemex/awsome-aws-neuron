@@ -64,6 +64,10 @@ machine-readable twin under `docs/neuron-measurement-method/`.
 | [13](#13-stale-device-holding-processes-make-the-next-device-touching-task-fail-at-init-preflight-and-process-group-cleanup-fix-it) | A device-touching task failed on a port collision caused by another job still holding resources from an earlier, unrelated run | Preflight the device/ports for holding PIDs before starting a device-touching step, and isolate each step into its own process group so a cancelled run only cleans up after itself |
 | [14](#14-a-square-test-shape-can-hide-a-weight-layout-transpose-orientation-bug-that-shape-checking-alone-would-not-catch) | A kernel compiled and ran cleanly but produced near-zero-correlation output, because a weight tensor's [in,out] vs. [out,in] layout was swapped and the square verification shape (1024×1024) could not surface this via a shape error | Assert the expected weight layout explicitly, prefer a non-square verification shape for layout-sensitive kernels, and always check numerical correctness before trusting a performance number |
 | [15](#15-the-nki-compile-cache-keys-a-kernel-on-its-entry-functions-source-only) | An edit in a helper function of a kernel changed neither its time nor its output, because the compile cache returned the kernel compiled before the edit | Give every version of the kernel sources its own `NEURON_LIBTORCH_CACHE_ROOT` |
+| [16](#16-the-neff-compile-cache-key-hashes-a-modules-source-locations) | The same kernel code, checked out to a different path (or with one unrelated comment line added), got a different compile-cache key and recompiled from scratch | Compile from one fixed, shared path, or strip source locations from the module before it is hashed into the key |
+| [17](#17-a-busy-trn2-chip-throttles-in-two-stages) | A busy chip throttles in two independent stages — a fast one that settles in under a minute, and a slower averaged power budget that only shows up after several minutes — and a 20-second warm-up clears only the first | Measure a busy chip's cost over at least 5–10 minutes of continuous load, drop the settling window, and report mean power alongside the time |
+| [18](#18-the-neuron-driver-has-undocumented-settable-performance-profiles) | An undocumented, ioctl-settable driver performance profile measurably changes a power-limited workload's throughput, is not reset between jobs, and nothing in the stack reports it | Record `current_perf_profile` with every benchmark result, and check or force it to 0 at the start of a job |
+| [19](#19-a-matmuls-energy-depends-on-the-values-of-its-operands) | A kernel-level byte-count reduction did not cut a busy chip's energy as much as expected | Get a component-level energy breakdown before assuming HBM bytes moved is the dominant lever; on this chip, operand values and matmul count dominated instead |
 
 ## 1. A full readback can look like an HBM bandwidth wall
 
@@ -934,6 +938,163 @@ common way to break measurement rule 8,
   changes between runs, as it does in an optimization loop.
 - Discard timings taken with a shared cache for edits outside the entry
   function: they describe the old kernel.
+
+## 16. The NEFF compile-cache key hashes a module's source locations
+
+*Structured record: [`docs/nki-lessons/16-neff-cache-key-includes-source-locations.yaml`](./nki-lessons/16-neff-cache-key-includes-source-locations.yaml)*
+
+**Symptom.** Every Pod recompiled the same NKI kernels (about 17 minutes
+each time) even though a persistent cache already held 26 compiled graphs
+from an earlier Pod, and nothing in the kernel's own source had changed.
+
+**Root cause.** The compile backend builds the cache key from the SHA-256 of
+the compiled module's bytes, and those bytes embed each function's source
+file path and line numbers, not only its text. A module compiled from one
+checkout directory gets a different key than the identical module compiled
+from another directory, or from the same directory with one unrelated
+comment line added above the function. **Measured** (no device needed):
+three trivially different source locations for the same function gave three
+different keys; stripping the locations before hashing collapsed all three
+to the same key.
+
+**How to detect it.** A full recompile after a checkout move, a container
+rebuild, or an unrelated comment-only edit, with no change to the compiled
+instructions. Compile the same function from two directories and diff the
+keys to confirm.
+
+**What to do.**
+
+- Compile from one fixed, shared path across every checkout meant to share
+  a cache, or strip source locations from the module before it is hashed.
+- Verify a locations-stripped build produces a NEFF the same size as the
+  original before trusting it: an early attempt in this session produced
+  NEFFs up to 41% larger for some graphs and was not used for any reported
+  result.
+- This is a different failure mode of the same cache as lesson 15: lesson 15
+  under-keys (a real edit is invisible to the key), this one over-keys (an
+  irrelevant path difference changes the key). Sharing a cache across two
+  source versions of a kernel is unsafe either way — give each version its
+  own cache root.
+
+## 17. A busy Trn2 chip throttles in two stages
+
+*Structured record: [`docs/nki-lessons/17-trn2-two-stage-power-throttle.yaml`](./nki-lessons/17-trn2-two-stage-power-throttle.yaml)*
+
+**Symptom.** A single attention kernel, repeated on the same inputs within
+one process, got steadily slower over about 3.5 minutes. Separately, a
+20-second untimed warm-up — added specifically to clear an earlier,
+faster-settling throttle effect — did not stop clip times from climbing for
+several more minutes before leveling off.
+
+**Root cause.** The chip throttles in two independent stages. The first
+settles within roughly 20 seconds; a short warm-up clears only this one.
+The second is a power budget averaged over a multi-minute window (something
+between one and four minutes fit the data) that only becomes visible once
+the chip has been kept busy, back to back, for several minutes. **Measured**
+by sampling the chip's own sysfs state once a second through a sustained
+run: the driver's reported throttle reason changes from `power_4` to
+`power_3` at the exact moment the second slowdown begins, the two
+temperature-named throttle reasons never have any share of the samples, and
+the temperature reading is flat and peaks *before* the slowdown starts, not
+during it — this is a power budget, not a thermal effect. Once settled,
+mean power on the hotter die sits at 100.0–100.1% of budget; in the first
+two minutes it runs 111–113% over budget, and the slowdown is exactly that
+overage being given back.
+
+**How to detect it.** Run clips back to back with no pause for at least
+several minutes while sampling the throttle-reason and power fields under
+`/sys/class/neuron_device` once a second. A clip-time curve still rising
+after the first stage has settled, together with a throttle reason changing
+from `power_4` to `power_3` and a flat or falling temperature reading at the
+same moment, is this second stage.
+
+**What to do.**
+
+- Measure the cost of a busy chip over a continuous run of at least five to
+  ten minutes, drop the samples from the settling window (about three
+  minutes in this session), and report mean power alongside the time. See
+  measurement-method rule 9 in
+  [`docs/neuron-measurement-method.md`](./neuron-measurement-method.md).
+- A short warm-up plus a brief timed loop measures the first throttle stage
+  only; every per-request cost measured this way in this session came out
+  about 15% lower than the true cost of the same work on a continuously busy
+  chip.
+
+## 18. The Neuron driver has undocumented, settable performance profiles
+
+*Structured record: [`docs/nki-lessons/18-undocumented-performance-profiles.yaml`](./nki-lessons/18-undocumented-performance-profiles.yaml)*
+
+**Symptom.** A busy, power-limited chip's clip time differed by more than
+any recent kernel change had produced, depending on a setting that is not
+part of the Neuron SDK's documented configuration surface and is not reset
+between jobs.
+
+**Root cause.** The driver exposes up to 256 "performance profile" numbers
+through its firmware (16 were listed as available on the tested chip); the
+default is 0, and a read-only sysfs file reports whichever one is currently
+active. A profile is changed with an ioctl on the device node, takes about
+74 seconds to take effect, is refused while any process holds the device,
+and otherwise needs no special privilege — any container with access to the
+device can change the profile for whichever job uses the chip next, and the
+change persists through a later runtime start. What each numbered profile
+actually does is not in the driver's own source and is not documented by
+AWS.
+
+**How to detect it.** Read the current-profile sysfs file before trusting a
+comparison between two benchmark runs on the same chip, especially across
+jobs or containers — a profile set by an earlier job silently carries over,
+and nothing else in the stack reports it.
+
+**What to do.**
+
+- Record the current performance profile with every benchmark result, and
+  check or force it to 0 at the start of a job that has not deliberately
+  chosen otherwise.
+- **Measured**, seven alternating runs comparing profile 0 against profile
+  2 on a busy, settled chip: profile 2 measured faster at two clip lengths,
+  both 95% confidence intervals excluding zero (see measurement-method rule
+  10 in [`docs/neuron-measurement-method.md`](./neuron-measurement-method.md)),
+  with every output bit-identical between profiles. Mean power under
+  profile 2 still sits at 99–100% of budget, so the profile is not
+  bypassing the power limit of lesson 17 — it does more useful work per
+  watt within the same budget.
+- Exploratory single runs at other profile numbers were all worse than
+  profile 2 for this workload, so the better number is not predictable from
+  the profile index alone and has to be measured for the workload at hand.
+  Reset to profile 0 after use, and never set a profile while another job
+  may be running on the same chip.
+
+## 19. A matmul's energy depends on the values of its operands
+
+*Structured record: [`docs/nki-lessons/19-matmul-energy-depends-on-operand-values.yaml`](./nki-lessons/19-matmul-energy-depends-on-operand-values.yaml)*
+
+**Symptom.** After lesson 17 made clear that a busy chip's clip cost tracks
+its energy use rather than its instruction count, reducing the bytes moved
+by a kernel — the lever expected to matter most — did not reduce clip time
+by as much as expected.
+
+**Root cause.** **Measured**, a component-level energy breakdown of a
+matmul call: about 60% of a matmul's energy depends on the values that move
+through it (all-zero operands cost about 60% less energy than typical
+operands), while reading from HBM is only 5–7% of the energy of an MLP
+matmul and about 0.2% of an attention matmul; loading the stationary
+operand is about 1%, and an exponential costs no more than a copy. Operand
+values, not bytes moved, are the dominant factor on this chip at this power
+limit.
+
+**How to detect it.** Before assuming a kernel-level byte-count reduction
+will measurably cut a busy chip's energy, get an energy breakdown by
+component (HBM read, stationary-operand load, the matmul itself, elementwise
+ops) for the kernels actually in the critical path, rather than assuming a
+breakdown from a different kernel or chip generation applies.
+
+**What to do.**
+
+- Treat "fewer matmuls" (not "fewer bytes") as the primary energy lever on
+  this chip at this power limit once the breakdown confirms HBM reads are a
+  small share of the total.
+- Budget time for the breakdown itself before starting a bytes-focused
+  optimization — it can rule out the lever you planned to pull.
 
 ## General-purpose optimization know-how
 
