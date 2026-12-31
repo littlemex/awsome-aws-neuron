@@ -18,10 +18,15 @@
 #       afterwards -- but transformers, safetensors, huggingface_hub and the like are not, so a venv already
 #       shared with other work can still see those move.
 #   MERLIN_REPO=$HOME/awsome-aws-neuron-merlin-checkout   where merlin is (or will be) checked out
-#   MERLIN_COMMIT=305ac2a5529eae006a82f22d624bbcb1d8c5d7f21668a2aeff9a18eb0427648c
-#       pinned commit of https://github.com/uw-syfi/merlin (Apache-2.0). This is a 64-character ID, not a typo:
-#       merlin's GitHub repository uses the sha256 object format, not the usual 40-character sha1. Re-verify
-#       this pin (merlin/serving/cosmos3_nano has not changed since) before trusting an old copy of this file.
+#   MERLIN_COMMIT=118f06e98066746df86d0bee8fcad5532aa154195eba37ed52322f363b9ed524
+#       pinned commit of https://github.com/littlemex/merlin (Apache-2.0), a fork of https://github.com/uw-syfi/merlin.
+#       This is the tip of branch perf/cosmos3-request, which carries verified but not yet upstreamed Trainium2
+#       performance work for merlin/serving/cosmos3_nano (opt-in NKI attention for the gen transformer path, BF16
+#       all-reduces, a long-call attention kernel with a token split across ranks, FP8 for the gen MLP/attention
+#       projections, and an on-device Wan2.2 VAE decode) -- see "Opt-in performance flags on this fork" below and
+#       the fork's own README at this commit for the design. This is a 64-character ID, not a typo: merlin's
+#       GitHub repository uses the sha256 object format, not the usual 40-character sha1. Re-verify this pin
+#       (merlin/serving/cosmos3_nano has not changed since) before trusting an old copy of this file.
 #   MODEL_PATH=$HOME/cosmos3-nano-weights  where the nvidia/Cosmos3-Nano checkpoint is (or will be) placed
 #   MODEL_REVISION=2cb71cf6eccc2a8146b1fe1de958835cdb6266d1   pinned revision of the HF Hub repo
 #   ACCELERATE_VERSION=1.16.0, PSUTIL_VERSION=7.2.2
@@ -29,6 +34,8 @@
 #       merlin's cosmos3_nano extras (confirmed on real hardware: generate.py fails on import without them)
 #   RESULT_DIR=$HOME/awsome-aws-neuron-results
 #   ALLOW_DIRTY=1   run even with uncommitted changes under this example directory; the result then has tree_clean: false
+#   COSMOS3_GEN_ATTN_NKI=1, COSMOS3_VAE_NEURON=1   on by default (see "Opt-in performance flags" in the README);
+#       set either to 0 to run the unmodified upstream path instead
 #
 # Set these two only on an instance with no outbound internet access (see "Restricted networks" in the README);
 # otherwise merlin's extras come from PyPI and the weights from the Hugging Face Hub as usual:
@@ -41,7 +48,8 @@ EXAMPLE_DIR="$(pwd)"
 
 VENV_PYTHON="${VENV_PYTHON:-/opt/aws_neuronx_venv_pytorch_inference_vllm_0_32_0_1_4_0/bin/python3}"
 MERLIN_REPO="${MERLIN_REPO:-$HOME/awsome-aws-neuron-merlin-checkout}"
-MERLIN_COMMIT="${MERLIN_COMMIT:-305ac2a5529eae006a82f22d624bbcb1d8c5d7f21668a2aeff9a18eb0427648c}"
+MERLIN_COMMIT="${MERLIN_COMMIT:-118f06e98066746df86d0bee8fcad5532aa154195eba37ed52322f363b9ed524}"
+MERLIN_BRANCH="${MERLIN_BRANCH:-perf/cosmos3-request}"  # documentation only: the commit above is what is actually checked out
 MODEL_PATH="${MODEL_PATH:-$HOME/cosmos3-nano-weights}"
 MODEL_REVISION="${MODEL_REVISION:-2cb71cf6eccc2a8146b1fe1de958835cdb6266d1}"
 RESULT_DIR="${RESULT_DIR:-$HOME/awsome-aws-neuron-results}"
@@ -100,12 +108,12 @@ for n in ('torch', 'libtorch-neuronx-lite', 'nki', 'numpy'):
 " > "$CONSTRAINTS_FILE" || { echo "[ERROR] expected package metadata (torch/libtorch-neuronx-lite/nki/numpy) missing even though the import checks above passed -- investigate before proceeding" >&2; exit 1; }
 cat "$CONSTRAINTS_FILE"
 
-echo "[RUN] checking out merlin $MERLIN_COMMIT at $MERLIN_REPO"
+echo "[RUN] checking out merlin $MERLIN_COMMIT (littlemex/merlin, branch $MERLIN_BRANCH) at $MERLIN_REPO"
 if [ -d "$MERLIN_REPO/.git" ]; then
   MERLIN_STATUS="$(git -C "$MERLIN_REPO" status --porcelain)"
   [ -z "$MERLIN_STATUS" ] || { echo "[ERROR] $MERLIN_REPO has uncommitted changes; this example does not touch an existing merlin checkout with local work -- point MERLIN_REPO elsewhere" >&2; exit 1; }
 else
-  git clone --quiet https://github.com/uw-syfi/merlin.git "$MERLIN_REPO"
+  git clone --quiet https://github.com/littlemex/merlin.git "$MERLIN_REPO"
 fi
 git -C "$MERLIN_REPO" cat-file -e "$MERLIN_COMMIT^{commit}" 2>/dev/null || git -C "$MERLIN_REPO" fetch --quiet origin "$MERLIN_COMMIT"
 git -C "$MERLIN_REPO" checkout --quiet --detach "$MERLIN_COMMIT"
@@ -169,18 +177,23 @@ print(len(list(Source(model_path).keys())), "tensors found in checkpoint")
 PY
 )
 
+COSMOS3_GEN_ATTN_NKI="${COSMOS3_GEN_ATTN_NKI:-1}"
+COSMOS3_VAE_NEURON="${COSMOS3_VAE_NEURON:-1}"
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 echo "[RUN] running the Generator (T2I 480x832, TP=4 over the chip's 4 logical cores) -- this compiles graphs on first use"
 echo "[RUN] NEURON_RT_ROOT_COMM_ID is the gloo rendezvous address neuron/launch.py's SPMD launcher binds to; TP=4 is fixed by the chip (one rank per logical NeuronCore), not a flag"
+echo "[RUN] COSMOS3_GEN_ATTN_NKI=$COSMOS3_GEN_ATTN_NKI COSMOS3_VAE_NEURON=$COSMOS3_VAE_NEURON -- this fork's two opt-in flags that do not need a second checkpoint; see the README for the full list"
 set +e
-( cd "$MERLIN_REPO" && NEURON_RT_ROOT_COMM_ID=127.0.0.1:62182 "$VENV_PYTHON" -m merlin.serving.cosmos3_nano.neuron.generate \
+( cd "$MERLIN_REPO" && NEURON_RT_ROOT_COMM_ID=127.0.0.1:62182 \
+    COSMOS3_GEN_ATTN_NKI="$COSMOS3_GEN_ATTN_NKI" COSMOS3_VAE_NEURON="$COSMOS3_VAE_NEURON" \
+    "$VENV_PYTHON" -m merlin.serving.cosmos3_nano.neuron.generate \
     --model "$MODEL_PATH" --height 480 --width 832 --frames 1 --out "$OUT_IMAGE" ) 2>&1 | tee "$GENERATE_LOG"
 GENERATE_EXIT=${PIPESTATUS[0]}
 set -e
 FINISHED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 RESULT_ARGS=(--out "$RESULT_FILE" --started "$STARTED" --finished "$FINISHED" \
-  --merlin-repo "$MERLIN_REPO" --merlin-commit-pin "$MERLIN_COMMIT" \
+  --merlin-repo "$MERLIN_REPO" --merlin-commit-pin "$MERLIN_COMMIT" --merlin-branch "$MERLIN_BRANCH" \
   --generate-exit-code "$GENERATE_EXIT" --generate-log "$GENERATE_LOG" --out-image "$OUT_IMAGE")
 [ "${ALLOW_DIRTY:-}" = "1" ] && RESULT_ARGS+=(--allow-dirty)
 "$VENV_PYTHON" write_result.py "${RESULT_ARGS[@]}"

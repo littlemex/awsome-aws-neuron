@@ -11,7 +11,7 @@ calls, not just a file), and the SHA-256 of every script this example ships, com
 Run with the same Python (and venv) that ran the example, so that package versions are read correctly:
 
     $VENV_PYTHON write_result.py --out <result.json> --started <iso> --finished <iso> \
-        --merlin-repo <path> --merlin-commit-pin <sha> \
+        --merlin-repo <path> --merlin-commit-pin <sha> --merlin-branch <branch> \
         --generate-exit-code <int> --generate-log <path> --out-image <path>
 """
 
@@ -30,7 +30,9 @@ SHIPPED_SCRIPTS = ("run.sh", "write_result.py")
 PACKAGES = ("torch", "libtorch-neuronx-lite", "neuronx-cc", "nki", "diffusers", "transformers",
             "safetensors", "numpy", "accelerate", "psutil")
 EXPECTED_SIZE = (832, 480)  # --width 832 --height 480, as run.sh calls neuron.generate
-WROTE_LINE = re.compile(r"wrote .*\(full request incl\. CPU VAE decode")
+# This fork's generate.py says "incl. VAE decode" whether the decode ran on the host CPU or (COSMOS3_VAE_NEURON=1,
+# run.sh's default) on the device -- upstream main (pinned before this fork) said "incl. CPU VAE decode" instead.
+WROTE_LINE = re.compile(r"wrote .*\(full request incl\. VAE decode")
 E2E_LINE = re.compile(r"E2E (\{.*\})")
 
 
@@ -105,6 +107,7 @@ def main() -> None:
     p.add_argument("--finished", required=True)
     p.add_argument("--merlin-repo", required=True, help="path to the merlin checkout that ran")
     p.add_argument("--merlin-commit-pin", required=True, help="the commit run.sh asked to be checked out")
+    p.add_argument("--merlin-branch", default="", help="documentation only: the fork branch MERLIN_COMMIT is the tip of")
     p.add_argument("--generate-exit-code", required=True, type=int)
     p.add_argument("--generate-log", required=True, help="log of the neuron.generate run")
     p.add_argument("--out-image", required=True, help="the image neuron.generate was asked to write")
@@ -148,7 +151,8 @@ def main() -> None:
         "orchestrator": "EC2",
         "instance_type": inst_type,
         "merlin": {
-            "repo": "https://github.com/uw-syfi/merlin",
+            "repo": "https://github.com/littlemex/merlin",
+            "branch": a.merlin_branch,
             "pinned_commit": a.merlin_commit_pin,
             "checked_out_commit": merlin_commit,
             "tree_clean": merlin_clean,
