@@ -13,9 +13,11 @@ from importlib.metadata import version
 for n in ('torch', 'libtorch-neuronx-lite', 'nki', 'numpy'):
     print(f'{n}=={version(n)}')" > "$PREFIX/constraints.txt"
 "$PREFIX/venv/bin/pip" install -q --no-cache-dir -c "$PREFIX/constraints.txt" -r "$S/requirements-eks.txt"
-# merlin is a SHA-256 repository: the 64-character commit is not a typo.
+# merlin is a SHA-256 repository: the 64-character commit is not a typo. This fetches littlemex/merlin, a fork of
+# https://github.com/uw-syfi/merlin that carries verified but not yet upstreamed Trainium2 performance work for
+# cosmos3_nano -- see the README's "Opt-in performance flags on this fork" for what MERLIN_COMMIT below pins.
 rm -rf "$PREFIX/merlin"
 git init -q --object-format=sha256 "$PREFIX/merlin"
-git -C "$PREFIX/merlin" fetch -q --depth 1 https://github.com/uw-syfi/merlin.git "$MERLIN_COMMIT"
+git -C "$PREFIX/merlin" fetch -q --depth 1 https://github.com/littlemex/merlin.git "$MERLIN_COMMIT"
 git -C "$PREFIX/merlin" checkout -q --detach FETCH_HEAD
 git -C "$PREFIX/merlin" rev-parse HEAD > "$PREFIX/merlin.commit"

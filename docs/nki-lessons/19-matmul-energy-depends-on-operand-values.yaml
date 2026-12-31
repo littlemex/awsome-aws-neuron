@@ -1,0 +1,65 @@
+id: "matmul-energy-depends-on-operand-values"
+title: "A matmul's energy on Trn2 depends on the values of its operands, not only their shape and dtype; HBM reads are a small share of the total"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "unknown"
+  torch: "unknown"
+  torch_neuronx_or_libtorch_neuronx_lite: "unknown"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+  driver: "2.32.27 (this round's driver version; not independently re-confirmed for this specific measurement)"
+
+date_measured: "2026-12-31"
+
+symptom: >
+  After the two-stage power throttle made clear that a busy chip's clip
+  cost tracks its energy use rather than its instruction count, reducing
+  the bytes moved by a kernel (the lever expected to matter most) did
+  not reduce clip time by as much as expected.
+
+root_cause: >
+  Breaking down where one matmul's energy goes shows operand values, not
+  bytes moved, are the dominant factor: about 60% of a matmul's energy
+  depends on the values that move through it (all-zero operands cost
+  about 60% less energy than typical operands), while reading from HBM
+  is only 5-7% of the energy of an MLP matmul and about 0.2% of an
+  attention matmul; loading the stationary operand is about 1%, and an
+  exponential costs no more than a copy. Fewer bytes moved was therefore
+  not the lever this session's energy breakdown would predict; the
+  remaining lever is fewer matmuls, which was not found without losing
+  accuracy during this session.
+
+detection: >
+  Before assuming a kernel-level byte-count reduction will measurably
+  cut a busy chip's energy (and therefore its clip time, per the
+  two-stage power throttle lesson), get an energy breakdown by component
+  (HBM read, stationary-operand load, the matmul itself, elementwise
+  ops) for the kernels actually in the critical path, rather than
+  assuming the breakdown from a different kernel or a different chip
+  generation applies.
+
+fix_or_workaround: >
+  Treat "fewer matmuls" (not "fewer bytes") as the primary energy lever
+  on this chip at this power limit once the breakdown confirms HBM reads
+  are a small share of the total, and budget time for the breakdown
+  itself before starting a bytes-focused optimization.
+
+evidence:
+  - kind: "measured"
+    value: "all-zero operands cost about 60% less matmul energy than typical operands; HBM reads 5-7% of an MLP matmul's energy and about 0.2% of an attention matmul's; stationary-operand load about 1%; exp costs no more than a copy"
+    unit: "percent of one matmul call's measured energy"
+    how_measured: "device-profile: round 5's energy-per-call benchmark job, broken down by component"
+    ref: "vibesys task gen-510e, job j5"
+
+related: ["trn2-two-stage-power-throttle"]
+open_questions:
+  - "Whether this breakdown holds on a different chip generation or at a different driver performance profile (see undocumented-performance-profiles) was not tested."

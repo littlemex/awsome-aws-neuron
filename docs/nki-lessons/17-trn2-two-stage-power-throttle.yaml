@@ -1,0 +1,85 @@
+id: "trn2-two-stage-power-throttle"
+title: "A busy Trn2 chip throttles in two stages: a fast one that settles in under a minute, then a slower averaged power budget that only appears after several minutes -- both are power, not heat"
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "unknown"
+  nki: "unknown"
+  torch: "unknown"
+  torch_neuronx_or_libtorch_neuronx_lite: "unknown"
+  vllm_neuron: "unknown"
+  os_ami: "unknown"
+  driver: "2.32.27"
+
+date_measured: "2026-12-30/2026-12-31"
+
+symptom: >
+  A single attention kernel repeated on the same inputs within one
+  process got steadily slower over about 3.5 minutes: 19.4, 19.8, 19.9,
+  20.0, 22.0, 24.2 ms per launch at one call shape, 5.14-5.97 ms at
+  another. Separately, a 20-second untimed warm-up added specifically to
+  clear an earlier, faster-settling throttle effect did not stop clip
+  times from continuing to climb for several more minutes: from 29.4 s
+  up to 34.6 s at one clip length and from 82.5 s up to 94.8 s at
+  another, before leveling off.
+
+root_cause: >
+  The chip throttles in two independent stages. The first settles within
+  roughly 20 seconds; a short warm-up clears only this one. The second is
+  a power budget averaged over a multi-minute window (something between
+  one and four minutes fit the data; the exact window was not pinned
+  down) that only becomes visible once the chip has been kept busy, back
+  to back, for several minutes. Sampling the chip's own sysfs state once
+  a second through a sustained run shows the driver's reported throttle
+  reason changing from power_4 to power_3 at the same moment the second
+  slowdown begins (107 s into a 93-frame run, 68 s into a 189-frame run),
+  while the two temperature-named throttle reasons never have any share
+  of the samples and the driver's own temperature reading (a 0-100
+  scale, not degrees) is flat and peaks before the slowdown starts, not
+  during it. Once settled, mean power on the hotter die sits at
+  100.0-100.1% of budget; in the first two minutes it runs 111-113% over
+  budget, and the slowdown is exactly that overage being given back.
+
+detection: >
+  Run clips back to back with no pause for at least several minutes --
+  not a single request, not a 20-second warm-up, not a loop lasting
+  under two minutes -- while sampling the throttle-reason and power
+  fields under /sys/class/neuron_device once a second. A clip-time curve
+  that is still rising after the first stage has settled, together with
+  a throttle reason that changes from power_4 to power_3 partway through
+  and a flat or falling temperature reading at that same moment, is this
+  second stage, not a thermal effect.
+
+fix_or_workaround: >
+  Measure the cost of a busy chip over a continuous run of at least five
+  to ten minutes, drop the samples from the settling window (about
+  three minutes in this session) before computing a mean, and report
+  mean power for the settled window alongside the time. A benchmark
+  that reports only a short warm-up plus a brief timed loop is measuring
+  the first throttle stage, not the one that determines a sustained
+  workload's real cost -- every per-request cost measured on a single,
+  isolated request in this session came out about 15% lower than the
+  true cost of the same work on a continuously busy chip.
+
+evidence:
+  - kind: "measured"
+    value: "19.4, 19.8, 19.9, 20.0, 22.0, 24.2 ms per launch over about 3.5 minutes (one attention kernel repeated on the same inputs); power reading 116% -> 99% over the same window"
+    unit: "ms per kernel launch; percent of power budget"
+    how_measured: "sync method not stated in the source record for this number"
+    ref: "round 4 benchmark job j14, 19:20-19:45 UTC"
+  - kind: "measured"
+    value: "clip time 29.4 -> 34.6 s over 14 back-to-back clips at one length, 82.5 -> 94.8 s over 8 back-to-back clips at another; settled mean power 100.0% and 100.1%; throttle reason changes power_4 -> power_3 at 107 s and 68 s into the run; both settle after about 3 minutes"
+    unit: "seconds per clip; percent of power budget; seconds into the run"
+    how_measured: "one power/throttle-reason sample per second read from sysfs through the full run"
+    ref: "soak report, saved alongside the per-second sample log"
+
+related: ["busy-chip-needs-sustained-load"]
+open_questions:
+  - "The averaging window's exact length (between one and four minutes fit the data) and the precise meaning of the power_3/power_4 throttle-reason codes are not documented by AWS and were not independently pinned down."
