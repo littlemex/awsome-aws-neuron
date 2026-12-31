@@ -7,6 +7,7 @@ The VPC and the cluster are not defined here. They are the [amazon-eks templates
 | File | Purpose |
 |---|---|
 | `0.deploy-cluster.sh` | Fetches the upstream `eks-cluster-prerequisites.yaml` and `eks-cluster.yaml` at the pinned commit, verifies their digests, and deploys them as the stacks `<cluster>-vpc` and `<cluster>` |
+| `assets/harden-eks-cluster.py` | Edits the fetched `eks-cluster.yaml`: NetworkPolicy on in the VPC CNI, and a launch template with IMDS hop limit 1 for the system nodes |
 | `assets/eks-add-neuron-nodegroup.yaml` | One Trainium managed node group of one capacity type, with the Neuron device plugin installed and verified |
 | `1.add-neuron-nodegroup.sh` | Deploys `eks-add-neuron-nodegroup.yaml` as the stack `<cluster>-<node group>`, reading the subnet and node role from the two stacks above |
 
@@ -20,6 +21,15 @@ The template follows the GPU node group of awsome-distributed-ai (`eks-add-gpu-n
 - A second node group stack on the same cluster reuses the release when its chart version matches, and fails when it does not, instead of moving the version under the first node group.
 
 One stack carries one node group of one capacity type, because a managed node group's capacity type cannot be changed, and a Capacity Block (fixed end time) and Spot (interruptions) have different lifetimes. A cluster that uses both carries two node group stacks.
+
+## Network policy and instance metadata
+
+- The VPC CNI add-on enforces Kubernetes `NetworkPolicy`. Nothing is blocked until you create a policy.
+- Every node requires IMDSv2 with a hop limit of 1, so a pod cannot reach the instance metadata service and take the node role's credentials. A pod with `hostNetwork: true` still can: do not give that to untrusted workloads.
+- A pod that needs AWS credentials gets its own role through [EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html) (the cluster has the agent add-on). A pod that needs the Region or the instance type takes them from its own settings (`AWS_REGION`) or the node's labels, not from instance metadata.
+- The upstream template has an optional FSx for Lustre CSI driver (`FsxFileSystemId`, not set by `0.deploy-cluster.sh`). If you turn it on, give the driver its Region and permissions explicitly; it has not been tried with a hop limit of 1.
+- **A cluster built before this change:** running `0.deploy-cluster.sh` again replaces the system node group `system` with `system-imds1`, which moves CoreDNS and the other system pods. Running `1.add-neuron-nodegroup.sh` again updates each Neuron node group's launch template, which replaces its nodes; on a Capacity Block set `NODE_COUNT=0` first, because the node group refuses the change while it has an instance.
+- The hop limit and network policy have not been run on Trainium nodes; the rows under [Verified environment](#verified-environment) predate them.
 
 ## Prerequisites
 
