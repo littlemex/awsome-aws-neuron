@@ -70,7 +70,7 @@ Parameters:
   InstanceType:
     Type: String
     Default: trn2.3xlarge
-    AllowedValues: [trn2.3xlarge]
+    AllowedValues: [trn2.3xlarge, trn2.48xlarge]
     Description: >-
       Trainium instance type. Only the types in this list have been run with this template; a type is added
       with its row in NeuronDevices once it has.
@@ -102,18 +102,18 @@ Parameters:
   EfaInterfaces:
     Type: Number
     Default: 0
-    AllowedValues: [0, 1]
+    AllowedValues: [0, 1, 16]
     Description: >-
-      EFA interfaces per node. 1 attaches the instance's EFA interface (trn2.3xlarge has one) and installs the
-      EFA device plugin, which advertises vpc.amazonaws.com/efa; NIXL over LIBFABRIC needs it, also within one
-      node. 0 leaves the node without EFA.
+      EFA interfaces per node: 0, or every EFA interface of the instance type (1 on trn2.3xlarge, 16 on
+      trn2.48xlarge, one per network card). With EFA the template installs the EFA device plugin, which
+      advertises vpc.amazonaws.com/efa. 0 leaves the node without EFA.
   ClusterSecurityGroupId:
     Type: String
     Default: ""
     AllowedPattern: ^$|^sg-[0-9a-f]{8,17}$
     Description: >-
       The cluster security group, the ClusterSecurityGroupId output of the cluster stack. Required when
-      EfaInterfaces is 1: the EFA interface replaces the default one and needs its security group, which must
+      EfaInterfaces is above 0: the first EFA interface replaces the default one and needs its security group, which must
       allow all traffic to and from itself.
   NeuronHelmChartVersion:
     Type: String
@@ -130,7 +130,7 @@ Parameters:
   EfaDevicePluginChartVersion:
     Type: String
     Default: v0.5.36
-    Description: Version of the aws-efa-k8s-device-plugin chart from https://aws.github.io/eks-charts, used when EfaInterfaces is 1.
+    Description: Version of the aws-efa-k8s-device-plugin chart from https://aws.github.io/eks-charts, used when EfaInterfaces is above 0.
 
 Rules:
   CapacityBlockNeedsReservation:
@@ -139,20 +139,30 @@ Rules:
       - Assert: !Not [!Equals [!Ref CapacityReservationId, ""]]
         AssertDescription: CapacityType CAPACITY_BLOCK needs the Capacity Block's id in CapacityReservationId.
   EfaNeedsSecurityGroup:
-    RuleCondition: !Equals [!Ref EfaInterfaces, "1"]
+    RuleCondition: !Not [!Equals [!Ref EfaInterfaces, "0"]]
     Assertions:
       - Assert: !Not [!Equals [!Ref ClusterSecurityGroupId, ""]]
-        AssertDescription: EfaInterfaces 1 needs the cluster security group in ClusterSecurityGroupId.
+        AssertDescription: EfaInterfaces above 0 needs the cluster security group in ClusterSecurityGroupId.
+
+  EfaMatchesInstanceType:
+    RuleCondition: !Not [!Equals [!Ref EfaInterfaces, "0"]]
+    Assertions:
+      - Assert: !Or
+          - !And [!Equals [!Ref InstanceType, trn2.3xlarge], !Equals [!Ref EfaInterfaces, "1"]]
+          - !And [!Equals [!Ref InstanceType, trn2.48xlarge], !Equals [!Ref EfaInterfaces, "16"]]
+        AssertDescription: EfaInterfaces must be 0 or the instance type's EFA interface count (1 on trn2.3xlarge, 16 on trn2.48xlarge).
 
 Mappings:
   # Neuron devices per instance, which is the aws.amazon.com/neuron count the bootstrap waits for.
   NeuronDevices:
     trn2.3xlarge: {Devices: "1"}
+    trn2.48xlarge: {Devices: "16"}
 
 Conditions:
   IsCapacityBlock: !Equals [!Ref CapacityType, CAPACITY_BLOCK]
   NodeCountZero: !Equals [!Ref NodeCount, 0]
-  UseEfa: !Equals [!Ref EfaInterfaces, "1"]
+  UseEfa: !Not [!Equals [!Ref EfaInterfaces, "0"]]
+  UseEfa16: !Equals [!Ref EfaInterfaces, "16"]
 
 Resources:
   NeuronLaunchTemplate:
@@ -177,14 +187,116 @@ Resources:
               VolumeType: gp3
               DeleteOnTermination: true
               Encrypted: true
+        # The first EFA interface replaces the default network interface and carries the node's IP; on
+        # trn2.48xlarge the other 15 network cards get an EFA-only interface each, which uses no IP address.
         NetworkInterfaces: !If
           - UseEfa
-          - - DeviceIndex: 0
-              NetworkCardIndex: 0
-              InterfaceType: efa
-              Groups:
-                - !Ref ClusterSecurityGroupId
-              DeleteOnTermination: true
+          - !If
+            - UseEfa16
+            -
+              - DeviceIndex: 0
+                NetworkCardIndex: 0
+                InterfaceType: efa
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 1
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 2
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 3
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 4
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 5
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 6
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 7
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 8
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 9
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 10
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 11
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 12
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 13
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 14
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+              - DeviceIndex: 1
+                NetworkCardIndex: 15
+                InterfaceType: efa-only
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
+            -
+              - DeviceIndex: 0
+                NetworkCardIndex: 0
+                InterfaceType: efa
+                Groups:
+                  - !Ref ClusterSecurityGroupId
+                DeleteOnTermination: true
           - !Ref AWS::NoValue
         MetadataOptions:
           HttpPutResponseHopLimit: 2
