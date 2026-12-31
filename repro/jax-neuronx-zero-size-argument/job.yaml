@@ -1,0 +1,33 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: repro-zero-size-argument
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    spec:
+      restartPolicy: Never
+      tolerations:
+        - key: aws.amazon.com/neuron
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: repro
+          image: public.ecr.aws/neuron/jax-training-neuronx:0.11.2-neuronx-py314-sdk2.34.0-ubuntu26.04
+          env:
+            - name: NEURON_RT_VISIBLE_CORES
+              value: "0"
+          command: ["bash", "-c"]
+          args:
+            - pip list 2>/dev/null | grep -iE '^(jax|jaxlib|libneuronxla|neuronx-cc) ' && timeout 1200 python3 -u /repro/zero_size_argument.py 2>&1 | grep -E '^\[|input[0-9]+ in input set'
+          resources:
+            limits:
+              aws.amazon.com/neuron: 1
+          volumeMounts:
+            - name: repro
+              mountPath: /repro
+      volumes:
+        - name: repro
+          configMap:
+            name: repro-zero-size-argument
