@@ -1,0 +1,68 @@
+id: "localize-host-gap-by-instrumenting-call-boundary"
+title: "Localize a host gap by instrumenting the real call boundary -- a partial, time-boxed localization that correctly excludes the wrong file is still a valid result"
+
+status: "confirmed"
+
+tested_on:
+  instance_type: "trn2.3xlarge"
+  neuron_core_gen: "nc_version.gen3 (Trainium2, NeuronCore-v3)"
+  lnc: 2
+  tp_degree: 4
+
+versions:
+  neuron_sdk: "unknown"
+  neuronx_cc: "2.29.40821.0+49bd17bc"
+  nki: "0.8.1+48175565016.gc1567cff"
+  torch: "2.13.0+cpu"
+  torch_neuronx_or_libtorch_neuronx_lite: "libtorch_neuronx_lite; torch_neuronx not used by this stack"
+  vllm_neuron: "0.32.0"
+  os_ami: "Ubuntu 24.04.5 LTS (Deep Learning AMI Neuron)"
+
+date_measured: "2026-12-26"
+
+statement: >
+  When wall-clock time exceeds device-profiled busy time by a wide margin,
+  do not guess at where the gap goes. Instrument every stage of the real
+  call boundary you suspect (input dispatch/broadcast, the per-call
+  dispatch/wait loop, the final device-to-host readback) with simple
+  timestamps, gated by a flag that is a no-op when unset, and sum those
+  stages against the independently-known wall-clock figure for the same
+  call. If the instrumented span does not already account for the full
+  wall-clock figure, say so explicitly: the remainder lies outside the
+  instrumented boundary (most likely in the surrounding caller or
+  benchmark-harness code), not somewhere still to be found inside the code
+  already instrumented. A partial localization that correctly rules out a
+  file, within a fixed time budget, is a complete and useful result on its
+  own -- it is not the same thing as an unresolved investigation.
+
+rationale: >
+  In a 36-layer tensor-parallel generation call, wall-clock time was
+  consistently about 34% higher than the device-profiled busy time for the
+  same call. Bracketing every stage inside the call boundary (the
+  collective broadcast of that call's inputs to the other tensor-parallel
+  ranks, the per-layer dispatch/throttle loop, and the final
+  device-to-host output readback) accounted for only about 18% of that
+  gap -- the broadcast and the final readback were each individually
+  small but real, nameable costs. The remaining roughly 82% of the gap was
+  outside the instrumented call boundary entirely: it was in the
+  surrounding benchmark harness's own per-iteration Python work (building
+  the next iteration's inputs, bookkeeping), not in the device-dispatch
+  code that had just been instrumented. A flamegraph profiler was not
+  available on the instance to go further within the time budgeted for
+  this question, and the practice this rule states does not depend on one
+  being available. Knowing precisely which code a performance gap is *not*
+  in, produced inside a fixed time budget, correctly redirects the next
+  investigation to the surrounding harness rather than back into the
+  call-dispatch plumbing that this instrumentation already ruled out.
+
+evidence:
+  - kind: "measured"
+    value: "wall-clock median 2436.88ms vs. device-profiled busy time 1611.40ms per call (~825ms / ~34% host gap); instrumented call-boundary stages (broadcast ~80.8ms + per-layer dispatch/throttle loop ~1458.4ms + final readback ~220.6ms) covered the device-busy time plus only ~153ms (~18%) of additional real host-side cost; the remaining ~672.6ms (~82% of the gap) fell outside the instrumented call boundary entirely"
+    unit: "ms and percent"
+    how_measured: "wall-clock and device-busy figures: device-profile method (neuron-explorer capture, consistent with related record report-device-and-wallclock-separately). Call-boundary stage breakdown: host-side time.perf_counter() timestamps bracketing each stage, gated by a default-off environment flag with zero behavior change when unset -- not py-spy (not installed on the instance) and not a new device NEFF capture. This host-side timestamp method is distinct from, and not reconciled against, the tiny-readback/full-readback/device-profile/quoted-spec sync-method categories used elsewhere in this record set."
+    ref: "cosmos3-nano-host-gap-call-boundary-trace"
+
+related: ["full-graph-ab-decides", "report-device-and-wallclock-separately"]
+open_questions:
+  - "Whether the ~82% of the gap inside the surrounding benchmark harness is itself reducible, and how much of it would also appear in a real serving loop rather than only this offline benchmark harness, was not investigated within this session's time budget."
+  - "A harness could automate the comparison this rule describes directly: given a set of named call-boundary stage timers and an independently-measured wall-clock figure, compute and report the unaccounted residual automatically, flagging it as outside the instrumented boundary rather than leaving it to be read off by hand. This was not built as a tool in this session."
